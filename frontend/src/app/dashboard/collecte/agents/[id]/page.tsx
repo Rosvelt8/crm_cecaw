@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, MapPin, Clock, Wifi, WifiOff, Target, Users, TrendingUp, Mail, UserCog } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import PortefeuilleCollecte from '@/components/collecte/PortefeuilleCollecte';
 
 function isOnline(ts: string | null) {
   return ts ? Date.now() - new Date(ts).getTime() < 60 * 60 * 1000 : false;
@@ -133,6 +134,8 @@ export default function AgentDetailPage() {
           </div>
         </div>
       </Card>
+
+      <PortefeuilleCollecte agentId={Number(id)} />
 
       {/* Objectifs */}
       <div>

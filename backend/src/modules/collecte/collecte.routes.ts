@@ -6,7 +6,7 @@ import { authenticate, JwtPayload } from '../../middleware/auth';
 import { requirePermission as can } from '../../middleware/permissions';
 import { success } from '../../lib/response';
 import { createLog } from '../../lib/logger';
-import { ErreurMetier, rolesEffectifs } from '../../lib/rbac';
+import { ErreurMetier, rolesEffectifs, droitsEffectifs, consignerActe } from '../../lib/rbac';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
 import { arrondi } from '../../lib/finance/grilleAnalyse';
 import { comptabiliser } from '../../lib/compta';
@@ -79,12 +79,22 @@ router.get('/journees/:id', can('collecte:VIEW'), wrap(async (req, res) => {
   return success(res, { ...j, transactions });
 }));
 
-router.post('/journees/:id/cloturer', can('collecte:EXECUTE', 'collecte:CREATE'), wrap(async (req, res) => {
+router.post('/journees/:id/cloturer', can('collecte:EXECUTE', 'collecte:CREATE', 'collecte:APPROVE'), wrap(async (req, res) => {
   const j = await journeeVisible(req.user!, pid(req));
   if (j.statut !== 'ouverte') throw new ErreurMetier('Cette journée est déjà clôturée.', 409);
-  if (j.agent.utilisateurId !== req.user!.sub) throw new ErreurMetier("Seul le collecteur concerné clôture sa journée.", 403);
+  // Secours web : si le téléphone du collecteur est perdu, en panne ou sans réseau, un superviseur (droit
+  // d'approbation de la collecte) peut clôturer à sa place. Le motif est obligatoire et tracé, et ce superviseur
+  // ne pourra pas ensuite contrôler lui-même cette journée.
+  const parSuperviseur = j.agent.utilisateurId !== req.user!.sub;
+  const { motif } = z.object({ motif: z.string().trim().optional() }).parse(req.body ?? {});
+  if (parSuperviseur) {
+    const droits = await droitsEffectifs(req.user!.sub, req.user!.role);
+    if (!droits.has('collecte:APPROVE')) throw new ErreurMetier("Seul le collecteur concerné, ou un superviseur de la collecte, clôture cette journée.", 403);
+    if (!motif || motif.length < 5) throw new ErreurMetier("Indiquez le motif de la clôture à la place du collecteur (téléphone perdu, panne, absence de réseau…).", 422);
+  }
   await prisma.journeeCollecte.update({ where: { id: j.id }, data: { statut: 'cloturee', clotureAt: new Date() } });
-  await journal(req.user!, 'CLOTURE_JOURNEE', j.id, `Clôture de la journée du ${j.date.toISOString().slice(0, 10)} : ${Number(j.totalCollecte)}`);
+  if (parSuperviseur) await consignerActe('journee_collecte', j.id, 'cloture_par_superviseur', req.user!.sub, motif);
+  await journal(req.user!, parSuperviseur ? 'CLOTURE_JOURNEE_PAR_SUPERVISEUR' : 'CLOTURE_JOURNEE', j.id, `Clôture de la journée du ${j.date.toISOString().slice(0, 10)} : ${Number(j.totalCollecte)}`);
   void emettre('collecte.journee_cloturee', { entiteType: 'journee_collecte', entiteId: j.id, agenceId: j.agent.utilisateur.agenceId, acteurId: req.user!.sub, donnees: { agent: nomAgent(j), date: j.date.toISOString().slice(0, 10), total: Number(j.totalCollecte), nb: j.nbOperations, lien: '/dashboard/collecte/journees' } });
   return success(res, { statut: 'cloturee' });
 }));
@@ -95,6 +105,8 @@ router.post('/journees/:id/controle', can('collecte:APPROVE', 'collecte:REJECT')
   if (j.statut !== 'cloturee') throw new ErreurMetier("Seule une journée clôturée peut être contrôlée.", 409);
   if (j.agent.utilisateurId === req.user!.sub) throw new ErreurMetier('Vous ne pouvez pas contrôler votre propre journée de collecte.', 403);
   if (b.decision === 'rejetee' && !b.commentaire?.trim()) throw new ErreurMetier('Un commentaire est obligatoire pour rejeter une journée.', 422);
+  const clotureePar = await prisma.acteWorkflow.findFirst({ where: { entiteType: 'journee_collecte', entiteId: j.id, etape: 'cloture_par_superviseur', acteurId: req.user!.sub }, select: { id: true } });
+  if (clotureePar) throw new ErreurMetier("Vous avez clôturé cette journée à la place du collecteur : son contrôle doit être fait par une autre personne.", 403);
   await prisma.journeeCollecte.update({ where: { id: j.id }, data: { statut: b.decision, controleParId: req.user!.sub, controleAt: new Date(), commentaireControle: b.commentaire ?? null } });
   await journal(req.user!, b.decision === 'controlee' ? 'CONTROLE_JOURNEE' : 'REJET_JOURNEE', j.id, `Journée de ${nomAgent(j)} : ${b.decision}`);
   return success(res, { statut: b.decision });

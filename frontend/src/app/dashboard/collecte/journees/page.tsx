@@ -78,6 +78,15 @@ export default function JourneesCollectePage() {
               {choisie.controlePar && <p className="text-xs text-muted-foreground">Contrôlée par {choisie.controlePar.prenom} {choisie.controlePar.nom} le {formatDateTime(choisie.controleAt)}{choisie.commentaireControle ? ` : ${choisie.commentaireControle}` : ''}</p>}
               {choisie.rapprochePar && <p className="text-xs text-muted-foreground">Rapprochée par {choisie.rapprochePar.prenom} {choisie.rapprochePar.nom}</p>}
 
+              {choisie.statut === 'ouverte' && can('collecte:APPROVE') && (
+                <div className="space-y-1">
+                  <Button size="sm" variant="outline" disabled={occupe} onClick={() => {
+                    const motif = window.prompt("Clôturer à la place du collecteur. Motif obligatoire (téléphone perdu, panne, pas de réseau…) :");
+                    if (motif && motif.trim().length >= 5) void agir(() => collecteApi.cloturer(choisie.id, motif.trim()), 'Journée clôturée');
+                  }}>Clôturer à la place du collecteur</Button>
+                  <p className="text-xs text-muted-foreground">Secours quand le mobile du collecteur ne peut pas le faire. L'action est tracée et vous ne pourrez pas contrôler vous-même cette journée.</p>
+                </div>
+              )}
               {choisie.statut === 'cloturee' && can('collecte:APPROVE', 'collecte:REJECT') && (
                 <div className="flex gap-2"><Button size="sm" variant="success" disabled={occupe} onClick={() => agir(() => collecteApi.controler(choisie.id, 'controlee'), 'Journée contrôlée')}>Valider le contrôle</Button>
                   <Button size="sm" variant="destructive" disabled={occupe} onClick={() => { const c = window.prompt('Motif du rejet ?'); if (c?.trim()) void agir(() => collecteApi.controler(choisie.id, 'rejetee', c.trim()), 'Journée rejetée'); }}>Rejeter</Button></div>

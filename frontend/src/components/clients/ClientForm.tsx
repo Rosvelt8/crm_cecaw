@@ -113,9 +113,11 @@ interface Props {
   onSubmit: (data: ClientFormData) => void;
   isSubmitting?: boolean;
   lockedCommercialId?: string;
+  /** Commercial déjà rattaché (édition) : reste proposé même s'il ne figure pas dans la liste des agents. */
+  commercialActuel?: { id: number; prenom: string; nom: string } | null;
 }
 
-export default function ClientForm({ title, subtitle, defaultValues, onSubmit, isSubmitting, lockedCommercialId }: Props) {
+export default function ClientForm({ title, subtitle, defaultValues, onSubmit, isSubmitting, lockedCommercialId, commercialActuel }: Props) {
   const router = useRouter();
   const [agences, setAgences] = React.useState<any[]>([]);
   const [commerciaux, setCommerciaux] = React.useState<any[]>([]);
@@ -327,6 +329,9 @@ export default function ClientForm({ title, subtitle, defaultValues, onSubmit, i
                 <SelectTrigger><SelectValue placeholder="Choisir" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__none__">Non assigné</SelectItem>
+                  {commercialActuel && !commerciaux.some((u) => u.id === commercialActuel.id) && (
+                    <SelectItem value={String(commercialActuel.id)}>{commercialActuel.prenom} {commercialActuel.nom}</SelectItem>
+                  )}
                   {commerciaux.map((u) => <SelectItem key={u.id} value={String(u.id)}>{u.prenom} {u.nom}</SelectItem>)}
                 </SelectContent>
               </Select>

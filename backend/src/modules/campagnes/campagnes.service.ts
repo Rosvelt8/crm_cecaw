@@ -299,7 +299,7 @@ export async function funnel(id: number) {
   await prisma.campagne.findUniqueOrThrow({ where: { id } });
   const [cibles, atteints, prospectsCrees, convertis, demandesCreees, accordees] = await Promise.all([
     prisma.campagneCible.count({ where: { campagneId: id } }),
-    prisma.campagneCible.count({ where: { campagneId: id, statut: { notIn: ['echec', 'en_attente_canal'] } } }),
+    prisma.campagneCible.count({ where: { campagneId: id, statut: 'mise_en_file' } }),
     prisma.prospect.count({ where: { campagneId: id } }),
     prisma.prospect.count({ where: { campagneId: id, statut: 'converti' } }),
     prisma.demandeCredit.count({ where: { campagneId: id } }),
@@ -346,7 +346,8 @@ export async function evaluation(q: Record<string, unknown>) {
   const lignes = campagnes.map((c) => {
     const cc = cibles.filter((x) => x.campagneId === c.id);
     const nbCibles = cc.reduce((s, x) => s + x._count, 0);
-    const atteints = cc.filter((x) => x.statut !== 'echec' && x.statut !== 'en_attente_canal').reduce((s, x) => s + x._count, 0);
+    // Atteinte = message réellement mis en file : une cible seulement « ciblée » (campagne pas lancée) ou en attente de canal n'a rien reçu.
+    const atteints = cc.filter((x) => x.statut === 'mise_en_file').reduce((s, x) => s + x._count, 0);
     const pp = prospects.filter((x) => x.campagneId === c.id);
     const prospectsCrees = pp.reduce((s, x) => s + x._count, 0);
     const convertis = pp.filter((x) => x.statut === 'converti').reduce((s, x) => s + x._count, 0);

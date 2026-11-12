@@ -47,6 +47,7 @@ export const tourneesApi = {
 export const collecteApi = {
   journees: (p: Q) => liste('/collecte/journees', p),
   journee: (id: number | string) => get(`/collecte/journees/${id}`),
+  cloturer: (id: number, motif?: string) => post(`/collecte/journees/${id}/cloturer`, { motif }),
   controler: (id: number, decision: 'controlee' | 'rejetee', commentaire?: string) => post(`/collecte/journees/${id}/controle`, { decision, commentaire }),
   rouvrir: (id: number) => post(`/collecte/journees/${id}/rouvrir`),
   rapprocher: (id: number, montant_verse: number) => post(`/collecte/journees/${id}/rapprochement`, { montant_verse }),

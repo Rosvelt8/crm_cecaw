@@ -1,7 +1,7 @@
 'use client';
 /* eslint-disable react/no-unescaped-entities -- texte français : les apostrophes sont légitimes dans le JSX */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowLeft, CheckCircle2, Eye, FileText, Loader2, Paperclip } from 'lucide-react';
@@ -39,6 +39,7 @@ export default function KycDetailPage() {
   const [vue, setVue] = useState<PieceDossier | null>(null);
   const [piece, setPiece] = useState({ type: 'cni', numero: '', expiration: '' });
   const [fichier, setFichier] = useState<File | null>(null);
+  const champExpiration = useRef<HTMLInputElement>(null);
   const [document, setDocument] = useState<{ intitule: string; fichier: File | null }>({ intitule: '', fichier: null });
 
   const charger = useCallback(async () => {
@@ -146,21 +147,29 @@ export default function KycDetailPage() {
                     <div key={x.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2.5 text-sm">
                       <p>{TYPES_PIECE.find((t) => t[0] === x.type)?.[1]} · n° <strong>{x.numero}</strong>{x.dateExpiration ? ` · expire le ${formatDate(x.dateExpiration)}` : ' · expiration non saisie'}</p>
                       {x.pieceJointe ? <BoutonPiece pj={x.pieceJointe} lectures={consultee(x.pieceJointe.id)} onOuvrir={ouvrir} /> : <Badge variant="warning">Sans copie</Badge>}
+                      {ouvert && can('kyc:CREATE', 'kyc:UPDATE') && (
+                        <DateExpiration valeur={x.dateExpiration} occupe={occupe} onEnregistrer={(date) => agir(() => kycService.modifierPiece(d.id, x.id, { date_expiration: date }), "Date d'expiration enregistrée")} />
+                      )}
                     </div>
                   ))}
                   {ouvert && can('kyc:CREATE', 'kyc:UPDATE') && (
                     <div className="grid sm:grid-cols-4 gap-2 pt-2 border-t">
                       <select className="h-10 rounded-lg border bg-background px-2 text-sm" value={piece.type} onChange={(e) => setPiece({ ...piece, type: e.target.value })}>{TYPES_PIECE.map((t) => <option key={t[0]} value={t[0]}>{t[1]}</option>)}</select>
                       <Input placeholder="Numéro" value={piece.numero} onChange={(e) => setPiece({ ...piece, numero: e.target.value })} />
-                      <Input type="date" title="Date d'expiration" value={piece.expiration} onChange={(e) => setPiece({ ...piece, expiration: e.target.value })} />
+                      <Input ref={champExpiration} type="date" title="Date d'expiration" value={piece.expiration} onChange={(e) => setPiece({ ...piece, expiration: e.target.value })} />
                       <Input type="file" accept="image/*,application/pdf" onChange={(e) => setFichier(e.target.files?.[0] ?? null)} />
                       <Button size="sm" className="sm:col-span-4" disabled={occupe || !piece.numero}
-                        onClick={() => agir(async () => {
+                        onClick={() => {
+                          // Un champ date rempli à moitié (jour et mois, sans année) vaut « vide » pour le navigateur :
+                          // sans ce contrôle, la pièce serait créée sans date d'expiration, sans avertissement.
+                          if (champExpiration.current?.validity.badInput) { toast.error("La date d'expiration est incomplète : saisissez jour, mois et année."); return; }
+                          void agir(async () => {
                           const f = new FormData(); f.append('type', piece.type); f.append('numero', piece.numero);
                           if (piece.expiration) f.append('date_expiration', piece.expiration);
                           if (fichier) f.append('fichier', fichier);
                           await kycService.ajouterPiece(d.id, f); setPiece({ type: 'cni', numero: '', expiration: '' }); setFichier(null);
-                        }, "Pièce d'identité ajoutée")}>Ajouter la pièce</Button>
+                          }, "Pièce d'identité ajoutée");
+                        }}>Ajouter la pièce</Button>
                     </div>
                   )}
                 </CardContent>
@@ -235,6 +244,23 @@ export default function KycDetailPage() {
 }
 
 const type = (d: DossierKycDetail) => (d.client ? 'client' : 'prospect');
+
+/** Saisie ou correction de la date d'expiration d'une pièce déjà enregistrée. */
+function DateExpiration({ valeur, occupe, onEnregistrer }: { valeur: string | null; occupe: boolean; onEnregistrer: (date: string | null) => void }) {
+  const [date, setDate] = useState(valeur ? String(valeur).slice(0, 10) : '');
+  const champ = useRef<HTMLInputElement>(null);
+  const modifie = date !== (valeur ? String(valeur).slice(0, 10) : '');
+  return (
+    <div className="flex w-full items-center gap-2 border-t pt-2">
+      <label className="text-xs text-muted-foreground" htmlFor={`exp-${valeur ?? 'x'}`}>Expiration</label>
+      <input ref={champ} id={`exp-${valeur ?? 'x'}`} type="date" className="h-8 rounded-md border bg-background px-2 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
+      <Button size="sm" variant="outline" disabled={occupe || !modifie} onClick={() => {
+        if (champ.current?.validity.badInput) { toast.error("Date incomplète : saisissez jour, mois et année."); return; }
+        onEnregistrer(date || null);
+      }}>Enregistrer la date</Button>
+    </div>
+  );
+}
 
 function Indicateur({ titre, valeur, ok, detail }: { titre: string; valeur: string; ok: boolean; detail?: string }) {
   return (

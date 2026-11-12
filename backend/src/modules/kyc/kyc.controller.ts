@@ -40,6 +40,14 @@ export const evaluerControle = wrap(async (req, res) =>
   success(res, await svc.evaluerControle(req.user!, id(req), parseInt(req.params.cid, 10), controleSchema.parse(req.body))));
 export const ajouterPieceIdentite = wrap(async (req, res) =>
   created(res, await svc.ajouterPieceIdentite(req.user!, id(req), pieceSchema.parse(req.body), req.file)));
+const piecePatchSchema = z.object({
+  numero: z.string().trim().min(1).optional(),
+  autorite_delivrance: z.string().nullable().optional(),
+  date_delivrance: z.string().nullable().optional(),
+  date_expiration: z.string().nullable().optional(),
+});
+export const modifierPieceIdentite = wrap(async (req, res) =>
+  success(res, await svc.modifierPieceIdentite(req.user!, id(req), parseInt(req.params.pid, 10), piecePatchSchema.parse(req.body))));
 export const joindreDocument = wrap(async (req, res) => {
   if (!req.file) return res.status(400).json({ success: false, message: 'Fichier requis' });
   const { intitule, categorie } = req.body as { intitule?: string; categorie?: string };

@@ -215,6 +215,35 @@ export async function ajouterPieceIdentite(
   });
 }
 
+/** Complète ou corrige une pièce d'identité d'un dossier encore ouvert (numéro, dates, autorité). */
+export async function modifierPieceIdentite(
+  actor: JwtPayload, id: number, pieceId: number,
+  c: { numero?: string; autorite_delivrance?: string | null; date_delivrance?: string | null; date_expiration?: string | null },
+) {
+  const d = await dossierVisible(actor, id);
+  if (!['brouillon', 'en_controle'].includes(d.statut)) throw new ErreurMetier('Le dossier est figé.', 409);
+  const piece = await prisma.pieceIdentite.findFirst({ where: { id: pieceId, dossierId: id } });
+  if (!piece) throw new ErreurMetier("Pièce d'identité introuvable.", 404);
+  const date = (v: string | null | undefined) => (v ? new Date(v) : v === null ? null : undefined);
+  const exp = date(c.date_expiration), del = date(c.date_delivrance);
+  if ((exp && Number.isNaN(exp.getTime())) || (del && Number.isNaN(del.getTime()))) throw new ErreurMetier('Date invalide.', 422);
+  if (exp && del && exp < del) throw new ErreurMetier("La date d'expiration précède la date de délivrance.", 422);
+  const maj = await prisma.pieceIdentite.update({
+    where: { id: pieceId },
+    data: {
+      ...(c.numero !== undefined && { numero: c.numero }),
+      ...(c.autorite_delivrance !== undefined && { autoriteDelivrance: c.autorite_delivrance }),
+      ...(del !== undefined && { dateDelivrance: del }),
+      ...(exp !== undefined && { dateExpiration: exp }),
+    },
+  });
+  await createLog({
+    utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined,
+    module: 'kyc', action: 'UPDATE_PIECE_IDENTITE', entiteType: 'dossier_kyc', entiteId: id, description: `Pièce d'identité #${pieceId} du dossier ${d.reference} mise à jour`,
+  });
+  return maj;
+}
+
 export async function joindreDocument(actor: JwtPayload, id: number, fichier: Express.Multer.File, intitule?: string, categorie?: string) {
   const d = await dossierVisible(actor, id);
   if (!['brouillon', 'en_controle'].includes(d.statut)) throw new ErreurMetier('Le dossier est figé.', 409);

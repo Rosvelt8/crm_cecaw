@@ -56,6 +56,8 @@ export const kycService = {
     data(await apiClient.put(`/kyc/dossiers/${id}/controles/${cid}`, p)),
   ajouterPiece: async (id: number, form: FormData) =>
     data(await apiClient.post(`/kyc/dossiers/${id}/pieces-identite`, form, { headers: { 'Content-Type': 'multipart/form-data' } })),
+  modifierPiece: async (id: number, pieceId: number, p: { numero?: string; date_delivrance?: string | null; date_expiration?: string | null; autorite_delivrance?: string | null }) =>
+    data(await apiClient.patch(`/kyc/dossiers/${id}/pieces-identite/${pieceId}`, p)),
   joindre: async (id: number, form: FormData) =>
     data(await apiClient.post(`/kyc/dossiers/${id}/documents`, form, { headers: { 'Content-Type': 'multipart/form-data' } })),
   soumettre: async (id: number) => data(await apiClient.post(`/kyc/dossiers/${id}/soumettre`)),

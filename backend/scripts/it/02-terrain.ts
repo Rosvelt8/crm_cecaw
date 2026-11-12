@@ -57,8 +57,20 @@ import { verifierEquilibre } from '../../src/lib/compta';
   titre('Journée de collecte : clôture, contrôle, rapprochement');
   const journee = await prisma.journeeCollecte.findFirstOrThrow({ where: { agentId: r10.agentId } });
   verifier(Number(journee.totalCollecte) === 20000 && journee.nbOperations === 10, `journée : ${journee.nbOperations} opérations, total ${journee.totalCollecte}`, journee);
-  verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/cloturer`)).statut === 403, 'seul le collecteur clôture sa journée (403)');
+  verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/cloturer`)).statut === 422, 'un superviseur ne clôture pas sans motif (422) : la clôture normale reste celle du collecteur');
   verifier((await api(r10.token, 'POST', `/collecte/journees/${journee.id}/cloturer`)).statut === 200, 'journée clôturée par le collecteur');
+
+  // Secours web : un superviseur clôture à la place d'un collecteur dont le téléphone est hors service.
+  const hier = new Date(Date.now() - 86_400_000); hier.setUTCHours(0, 0, 0, 0);
+  const journeeB = await prisma.journeeCollecte.create({ data: { agentId: r10b.agentId, date: hier } });
+  const sansMotif = await api(r12.token, 'POST', `/collecte/journees/${journeeB.id}/cloturer`, {});
+  verifier(sansMotif.statut === 422, 'clôture par un superviseur sans motif refusée (422)', sansMotif.corps);
+  verifier([403, 404].includes((await api(r10.token, 'POST', `/collecte/journees/${journeeB.id}/cloturer`, {})).statut), "un autre collecteur ne clôture pas la journée d'un collègue (refus ou introuvable)");
+  const parSup = await api(r12.token, 'POST', `/collecte/journees/${journeeB.id}/cloturer`, { motif: 'Téléphone du collecteur en panne' });
+  verifier(parSup.statut === 200, 'le superviseur clôture à la place du collecteur, avec motif', parSup.corps);
+  verifier((await prisma.acteWorkflow.count({ where: { entiteType: 'journee_collecte', entiteId: journeeB.id, etape: 'cloture_par_superviseur' } })) === 1, 'la clôture par le superviseur est tracée');
+  verifier((await api(r12.token, 'POST', `/collecte/journees/${journeeB.id}/controle`, { decision: 'controlee' })).statut === 403, 'le superviseur qui a clôturé ne contrôle pas la même journée (403)');
+  verifier((await api(r04.token, 'POST', `/collecte/journees/${journeeB.id}/controle`, { decision: 'controlee' })).statut === 200, 'un autre responsable peut la contrôler');
   verifier((await api(r10.token, 'POST', `/collecte/journees/${journee.id}/controle`, { decision: 'controlee' })).statut === 403, 'le collecteur ne contrôle pas sa journée (403)');
   verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/controle`, { decision: 'controlee' })).statut === 200, 'journée contrôlée par le superviseur');
   verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/rapprochement`, { montant_verse: 20000 })).statut === 403, 'le superviseur ne rapproche pas ce qu\'il a contrôlé (403)');

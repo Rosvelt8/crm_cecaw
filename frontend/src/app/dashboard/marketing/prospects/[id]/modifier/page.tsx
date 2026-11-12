@@ -24,7 +24,8 @@ export default function ModifierProspectPage() {
         prenom: p.prenom ?? '',
         nom: p.nom ?? '',
         genre: p.genre && p.genre !== 'VIDE' ? p.genre : '',
-        dateNaissance: p.dateNaissance ?? '',
+        // Le serveur renvoie un horodatage ISO ; un champ date n'affiche que AAAA-MM-JJ.
+        dateNaissance: p.dateNaissance ? String(p.dateNaissance).slice(0, 10) : '',
         lieuNaissance: p.lieuNaissance ?? '',
         nationalite: p.nationalite ?? 'Camerounaise',
         numeroCNI: p.numeroCni ?? p.numeroCNI ?? '',
@@ -125,6 +126,7 @@ export default function ModifierProspectPage() {
       onSubmit={handleSubmit}
       isSubmitting={isSubmitting}
       lockedCommercialId={isAgent && utilisateurId ? utilisateurId : undefined}
+      commercialActuel={prospect?.commercial ?? null}
     />
   );
 }

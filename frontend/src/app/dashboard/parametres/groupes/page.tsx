@@ -148,7 +148,7 @@ export default function GroupesPage() {
               {loading ? (
                 <tr><td colSpan={5} className="py-16 text-center text-muted-foreground text-sm">Chargement…</td></tr>
               ) : paginated.map((g) => {
-                const count = g._count?.produits ?? g.produits?.length ?? 0;
+                const count = g.nb_produits ?? g._count?.produits ?? g.produits?.length ?? 0;
                 const couleur = g.couleur ?? '#888';
                 return (
                   <tr key={g.id} className="hover:bg-muted/20 transition-colors cursor-pointer" onClick={() => openDrawer(g)}>

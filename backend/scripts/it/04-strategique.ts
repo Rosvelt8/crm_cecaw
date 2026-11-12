@@ -204,6 +204,7 @@ const aujourdhuiIso = () => new Date().toISOString().slice(0, 10);
   const campagneFunnel = await api(admin.token, 'POST', '/campagnes', {
     nom: 'Campagne Funnel IT', criteres: {}, canal: 'sms', message: 'Test funnel', date_debut: aujourdhuiIso(),
   });
+  const brouillonFunnel = await api(admin.token, 'POST', '/campagnes', { nom: 'Campagne non lancée IT', criteres: {}, canal: 'sms', message: 'Pas encore', date_debut: aujourdhuiIso() });
   await api(admin.token, 'POST', `/campagnes/${campagneFunnel.corps.data.id}/lancer`, {});
   const prospectCampagne = await api(r05.token, 'POST', '/prospects', {
     type_personne: 'physique', nom: 'Biya', prenom: 'Josiane', telephone: '677001122', campagne_id: campagneFunnel.corps.data.id,
@@ -213,6 +214,10 @@ const aujourdhuiIso = () => new Date().toISOString().slice(0, 10);
   const funnel = await api(admin.token, 'GET', `/campagnes/${campagneFunnel.corps.data.id}/funnel`);
   verifier(funnel.statut === 200, 'le rapport d\'entonnoir répond', funnel.corps);
   verifier(funnel.corps.data.cibles >= 1, 'des cibles ont été enregistrées au lancement', funnel.corps.data);
+  const evalBrouillon = await api(admin.token, 'GET', '/campagnes/evaluation');
+  const ligneBrouillon = (evalBrouillon.corps?.data?.campagnes ?? []).find((c: any) => c.id === brouillonFunnel.corps.data.id);
+  verifier(!!ligneBrouillon && !ligneBrouillon.taux_atteinte, 'campagne non lancée : taux d\'atteinte nul (pas de 100 % avant le lancement)', ligneBrouillon);
+  verifier(funnel.corps.data.atteints <= funnel.corps.data.cibles, 'atteints ne dépasse jamais les cibles', funnel.corps.data);
   verifier(funnel.corps.data.prospects_crees === 1, 'le prospect attribué à la campagne est compté', funnel.corps.data);
   verifier(funnel.corps.data.convertis === 1, 'le prospect converti est compté', funnel.corps.data);
   const brouillon = await api(admin.token, 'POST', '/campagnes', { nom: 'Brouillon IT', criteres: {}, canal: 'sms', message: 'x', date_debut: aujourdhuiIso() });

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { cn, formatCurrency } from '@/lib/utils';
 import { toast } from 'sonner';
+import { telecharger } from '@/lib/apiHelpers';
 import { useAuth } from '@/hooks/useAuth';
 import { useCan } from '@/hooks/useCan';
 import ClientCreditsKyc from '@/components/credit/ClientCreditsKyc';
@@ -99,6 +100,20 @@ export default function ClientDetailPage() {
       .catch(() => undefined);
   }, []);
   const [txForm, setTxForm] = useState<TxForm>({ type: 'credit', montant: '', motif: '', agentId: '' });
+  // Historique complet d'un compte : chargé à la demande (la liste ne montre que les 3 dernières opérations).
+  const [historique, setHistorique] = useState<Record<string, any[] | 'chargement'>>({});
+  const basculerHistorique = async (compteId: number | string) => {
+    const cle = String(compteId);
+    if (historique[cle]) { setHistorique(({ [cle]: _retire, ...reste }) => reste); return; }
+    setHistorique((h) => ({ ...h, [cle]: 'chargement' }));
+    try {
+      const res = await compteService.getTransactions(compteId, { per_page: 200 });
+      setHistorique((h) => ({ ...h, [cle]: res.data ?? [] }));
+    } catch {
+      toast.error('Historique indisponible');
+      setHistorique(({ [cle]: _retire, ...reste }) => reste);
+    }
+  };
   const [savingTx, setSavingTx] = useState(false);
 
   const loadComptes = useCallback(async () => {
@@ -171,7 +186,8 @@ export default function ClientDetailPage() {
       produitId: String(cp.produitId ?? cp.produit?.id ?? ''),
       solde: String(cp.solde ?? 0),
       statut: cp.statut ?? 'actif',
-      dateOuverture: cp.dateOuverture ?? cp.date_ouverture ?? new Date().toISOString().split('T')[0],
+      // Le serveur renvoie un horodatage ISO ; un champ date n'affiche que AAAA-MM-JJ.
+      dateOuverture: String(cp.dateOuverture ?? cp.date_ouverture ?? new Date().toISOString()).slice(0, 10),
     });
     setCompteErrors({});
     setCompteModal({ id: cp.id });
@@ -401,7 +417,8 @@ export default function ClientDetailPage() {
         )}
 
         {comptes.map((cp) => {
-          const txList = recentTx[String(cp.id)] ?? [];
+          const complet = historique[String(cp.id)];
+          const txList = Array.isArray(complet) ? complet : recentTx[String(cp.id)] ?? [];
           return (
             <Card key={cp.id} className="overflow-hidden">
               <div className="flex flex-col gap-3 px-5 py-4 border-b bg-muted/20 sm:flex-row sm:items-center">
@@ -431,8 +448,13 @@ export default function ClientDetailPage() {
                     </Button>
                   )}
                   <Button size="sm" variant="ghost" className="h-7 text-xs gap-1 text-muted-foreground"
-                    onClick={() => router.push(`/dashboard/marketing/transactions?compteId=${cp.id}`)}>
-                    <ArrowLeftRight className="h-3 w-3" /> Historique
+                    onClick={() => void basculerHistorique(cp.id)}>
+                    <ArrowLeftRight className="h-3 w-3" /> {historique[String(cp.id)] ? "Masquer l'historique" : 'Historique'}
+                  </Button>
+                  <Button size="sm" variant="ghost" className="h-7 text-xs gap-1 text-muted-foreground"
+                    title="Relevé de compte au format PDF"
+                    onClick={() => telecharger(`/documents/comptes/${cp.id}/releve`, `releve-${cp.numero}.pdf`, true).catch((e: any) => toast.error(e?.response?.data?.message ?? 'Relevé indisponible'))}>
+                    <BookOpen className="h-3 w-3" /> Relevé PDF
                   </Button>
                   <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => openCompteEdit(cp)}>
                     <Pencil className="h-3.5 w-3.5" />
@@ -455,8 +477,10 @@ export default function ClientDetailPage() {
                 </div>
               </div>
 
+              {complet === 'chargement' && <p className="px-5 py-3 text-xs text-muted-foreground">Chargement de l&apos;historique…</p>}
+              {Array.isArray(complet) && complet.length === 0 && <p className="px-5 py-3 text-xs text-muted-foreground">Aucune opération sur ce compte.</p>}
               {txList.length > 0 && (
-                <div className="divide-y divide-border/50">
+                <div className="divide-y divide-border/50 max-h-96 overflow-y-auto">
                   {txList.map((tx: any) => (
                     <div key={tx.id} className="flex items-center gap-3 px-5 py-2.5">
                       <div className={cn('h-7 w-7 rounded-full flex items-center justify-center shrink-0', tx.type === 'credit' ? 'bg-emerald-50' : 'bg-red-50')}>

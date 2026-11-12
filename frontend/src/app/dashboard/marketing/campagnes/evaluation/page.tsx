@@ -102,8 +102,10 @@ export default function EvaluationCampagnesPage() {
       for (const l of lignes) {
         res[l.id] ??= {};
         const v = l[c.cle];
-        if (v == null || vals.length === 0) { res[l.id][c.cle] = null; continue; }
-        const n = max === min ? 100 : ((v - min) / (max - min)) * 100;
+        // Un critère identique pour toutes les campagnes (ex. 0 partout, ou une seule campagne) ne les départage pas :
+        // il n'entre pas dans le score, au lieu de donner 100 à tout le monde.
+        if (v == null || vals.length === 0 || max === min) { res[l.id][c.cle] = null; continue; }
+        const n = ((v - min) / (max - min)) * 100;
         res[l.id][c.cle] = Math.round(c.sens === 'haut' ? n : 100 - n);
       }
     }
@@ -264,7 +266,7 @@ export default function EvaluationCampagnesPage() {
               </table>
             </CardContent>
           </Card>
-          <p className="text-xs text-muted-foreground">Score sur 100 : chaque critère est ramené sur 0-100 entre la moins bonne et la meilleure campagne affichée, puis pondéré. Un critère sans valeur pour une campagne (ex. coût non saisi) n’entre pas dans son score.</p>
+          <p className="text-xs text-muted-foreground">Score sur 100 : chaque critère est ramené sur 0-100 entre la moins bonne et la meilleure campagne affichée, puis pondéré. Un critère sans valeur pour une campagne (ex. coût non saisi), ou identique pour toutes les campagnes affichées (ex. aucun résultat encore), n’entre pas dans le score : sans résultat à comparer, le score reste vide (—).</p>
         </>
       )}
     </div>

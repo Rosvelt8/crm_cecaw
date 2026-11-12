@@ -24,7 +24,8 @@ export default function ModifierClientPage() {
         prenom: c.prenom ?? '',
         nom: c.nom ?? '',
         genre: c.genre && c.genre !== 'VIDE' ? c.genre : '',
-        dateNaissance: c.dateNaissance ?? '',
+        // Le serveur renvoie un horodatage ISO ; un champ date n'affiche que AAAA-MM-JJ.
+        dateNaissance: c.dateNaissance ? String(c.dateNaissance).slice(0, 10) : '',
         lieuNaissance: c.lieuNaissance ?? '',
         nationalite: c.nationalite ?? 'Camerounaise',
         numeroCNI: c.numeroCni ?? c.numeroCNI ?? '',
@@ -121,6 +122,7 @@ export default function ModifierClientPage() {
       onSubmit={handleSubmit}
       isSubmitting={isSubmitting}
       lockedCommercialId={isAgent && utilisateurId ? utilisateurId : undefined}
+      commercialActuel={client?.commercial ?? null}
     />
   );
 }
