@@ -102,7 +102,7 @@ communicationRouter.post('/sms/:id/renvoyer', can('communication:CONFIGURE'), wr
 /** Bascule le canal WhatsApp (compléments stratégiques, point 17), sans exposer les identifiants. */
 communicationRouter.put('/whatsapp', can('communication:CONFIGURE'), wrap(async (req, res) => {
   const { actif } = z.object({ actif: z.boolean() }).parse(req.body);
-  if (actif && !whatsappConfigure()) throw new ErreurMetier("WHATSAPP_TOKEN et WHATSAPP_PHONE_NUMBER_ID doivent être renseignés côté serveur avant d'activer ce canal.", 422);
+  if (actif && !whatsappConfigure()) throw new ErreurMetier("WhatsApp n'est pas encore raccordé : l'administrateur technique doit d'abord le configurer.", 422);
   await definirParametre('communication.whatsapp_actif', actif, req.user!.sub);
   await journal(req, 'UPDATE_WHATSAPP', 'parametre', 0, `Canal WhatsApp ${actif ? 'activé' : 'désactivé'}`);
   return success(res, { actif });

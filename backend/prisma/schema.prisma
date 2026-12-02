@@ -144,6 +144,7 @@ enum TypeAgent {
   collecteur
   recouvrement
   mixte
+  credit
 }
 
 enum StatutKyc {
@@ -228,6 +229,9 @@ enum PeriodiciteEcheance {
   bimensuel
   trimestriel
   semestriel
+  /// Périodicités des core bankings CECAW (collecte journalière, remboursements hebdomadaires).
+  hebdomadaire
+  quotidienne
 }
 
 enum StatutEcheance {
@@ -437,6 +441,7 @@ model PointService {
   agents Agent[]
 
   @@index([agenceId])
+  localisations Localisation[]
   @@map("points_service")
 }
 
@@ -474,6 +479,7 @@ model Zone {
 
   @@index([agenceId])
   @@index([parentId])
+  localisations Localisation[]
   @@map("zones")
 }
 
@@ -543,6 +549,8 @@ model Produit {
   appetences     AppetenceProduit[]
   forfaits       ForfaitProduit[]
 
+  /// Identifiant de la ligne dans le core banking (Cloudbank, Auxobank) ; nul tant que non synchronisé.
+  idCoreBanking String?   @unique @map("id_core_banking") @db.VarChar(120)
   @@map("produits")
 }
 
@@ -672,6 +680,8 @@ model Utilisateur {
   @@index([email])
   @@index([agenceId])
   @@index([equipeId])
+  localisationsRelevees Localisation[] @relation("LocalisationRelevePar")
+  importsSynchro        ImportSynchro[]
   @@map("utilisateurs")
 }
 
@@ -700,6 +710,8 @@ model Agent {
   portefeuilles PortefeuilleCollecte[]
 
   @@index([utilisateurId])
+  /// Code de l'agent dans le core banking (champ agentCodeCoreBanking des extraits).
+  codeCoreBanking String?  @unique @map("code_core_banking") @db.VarChar(60)
   @@map("agents")
 }
 
@@ -791,6 +803,10 @@ model Prospect {
   @@index([marcheId])
   @@index([campagneId])
   @@index([createdAt(sort: Desc)])
+  /// Téléphone au format international (+237…), base de la détection des doublons.
+  telephoneNormalise String? @map("telephone_normalise") @db.VarChar(20)
+  localisations      Localisation[]
+  @@index([telephoneNormalise])
   @@map("prospects")
 }
 
@@ -833,12 +849,14 @@ model PieceJointe {
 
   @@index([dossierKycId])
   @@index([demandeCreditId])
+  localisation Localisation?
   @@map("pieces_jointes")
 }
 
 model Client {
   id                     Int                 @id @default(autoincrement())
-  prospectId             Int?                @map("prospect_id")
+  /// Un prospect ne donne qu'un seul client (voir scripts/fusionner-doublons-conversion.ts).
+  prospectId             Int?                @unique @map("prospect_id")
   typePersonne           TypePersonne        @default(physique) @map("type_personne")
   nom                    String              @db.VarChar(100)
   prenom                 String?             @db.VarChar(100)
@@ -923,6 +941,15 @@ model Client {
   @@index([zoneId])
   @@index([statut])
   @@index([marcheId])
+  /// Identifiant de la ligne dans le core banking (Cloudbank, Auxobank) ; nul tant que non synchronisé.
+  idCoreBanking String?   @unique @map("id_core_banking") @db.VarChar(120)
+  synchroAt     DateTime? @map("synchro_at")
+  /// Téléphone au format international (+237…), base de la détection des doublons.
+  telephoneNormalise String? @map("telephone_normalise") @db.VarChar(20)
+  localisations      Localisation[]
+  @@index([telephoneNormalise])
+  /// Client absorbé par une fusion de doublons : conservé inactif, pointe vers le client gardé.
+  fusionneDansId Int? @map("fusionne_dans_id")
   @@map("clients")
 }
 
@@ -1055,6 +1082,9 @@ model CompteClient {
   objectifsClient ObjectifClient[]
 
   @@index([clientId])
+  /// Identifiant de la ligne dans le core banking (Cloudbank, Auxobank) ; nul tant que non synchronisé.
+  idCoreBanking String?   @unique @map("id_core_banking") @db.VarChar(120)
+  synchroAt     DateTime? @map("synchro_at")
   @@map("comptes_clients")
 }
 
@@ -1083,6 +1113,8 @@ model Transaction {
   @@index([agentId])
   @@index([journeeId])
   @@index([createdAt(sort: Desc)])
+  /// Identifiant de la ligne dans le core banking (Cloudbank, Auxobank) ; nul tant que non synchronisé.
+  idCoreBanking String?   @unique @map("id_core_banking") @db.VarChar(120)
   @@map("transactions")
 }
 
@@ -1157,6 +1189,9 @@ model DemandeCredit {
   @@index([statut])
   @@index([campagneId])
   @@index([createdAt(sort: Desc)])
+  /// Identifiant de la ligne dans le core banking (Cloudbank, Auxobank) ; nul tant que non synchronisé.
+  idCoreBanking String?   @unique @map("id_core_banking") @db.VarChar(120)
+  synchroAt     DateTime? @map("synchro_at")
   @@map("demandes_credit")
 }
 
@@ -1174,6 +1209,7 @@ model Garantie {
   demande DemandeCredit @relation(fields: [demandeId], references: [id], onDelete: Cascade)
 
   @@index([demandeId])
+  localisations Localisation[]
   @@map("garanties")
 }
 
@@ -1392,6 +1428,9 @@ model Echeance {
   @@unique([demandeId, numero])
   @@index([dateEcheance])
   @@index([statut])
+  /// Identifiant de la ligne dans le core banking (Cloudbank, Auxobank) ; nul tant que non synchronisé.
+  idCoreBanking String?   @unique @map("id_core_banking") @db.VarChar(120)
+  imputations ImputationRemboursement[]
   @@map("echeances")
 }
 
@@ -1405,6 +1444,8 @@ model Remboursement {
   reference    String?       @db.VarChar(100)
   datePaiement DateTime      @map("date_paiement")
   recuParId    Int           @map("recu_par_id")
+  /// Identifiant choisi par le client (UUID) : un renvoi du même paiement ne crée pas de doublon.
+  clientUid    String?       @unique @map("client_uid") @db.VarChar(64)
   createdAt    DateTime      @default(now()) @map("created_at")
 
   demande  DemandeCredit @relation(fields: [demandeId], references: [id], onDelete: Cascade)
@@ -1414,6 +1455,17 @@ model Remboursement {
 
   @@index([demandeId])
   @@index([datePaiement(sort: Desc)])
+  /// Identifiant de la ligne dans le core banking (Cloudbank, Auxobank) ; nul tant que non synchronisé.
+  idCoreBanking String?   @unique @map("id_core_banking") @db.VarChar(120)
+  /// echeance : règle l'échu et l'échéance courante ; avance : prépaie les échéances à venir ; regularisation : écriture de service.
+  type                  TypeRemboursement @default(echeance)
+  /// Dossier de recouvrement en cours au moment de l'encaissement, pour le suivi des encaissements.
+  dossierRecouvrementId Int?              @map("dossier_recouvrement_id")
+  latitude              Decimal?          @db.Decimal(10, 7)
+  longitude             Decimal?          @db.Decimal(10, 7)
+  dossierRecouvrement DossierRecouvrement?     @relation(fields: [dossierRecouvrementId], references: [id], onDelete: SetNull)
+  imputations         ImputationRemboursement[]
+  @@index([dossierRecouvrementId])
   @@map("remboursements")
 }
 
@@ -1590,6 +1642,7 @@ enum CanalRelance {
 
 enum StatutPromesse {
   en_cours
+  partielle
   tenue
   rompue
   annulee
@@ -1652,6 +1705,7 @@ model DossierRecouvrement {
   @@index([statut])
   @@index([agenceId])
   @@index([agentId])
+  remboursements Remboursement[]
   @@map("dossiers_recouvrement")
 }
 
@@ -2342,6 +2396,7 @@ model Marche {
 
   @@index([zoneId])
   @@index([agenceId])
+  localisations Localisation[]
   @@map("marches")
 }
 
@@ -2910,4 +2965,112 @@ model ScreeningEcartee {
   @@unique([clientId, entreeId])
   @@unique([prospectId, entreeId])
   @@map("screenings_ecartees")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Localisations multiples (client, prospect, garantie, point de service, marché)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum TypeLocalisation {
+  domicile
+  activite
+  garantie
+  marche
+  autre
+}
+
+enum SourceLocalisation {
+  gps_mobile
+  saisie_web
+  import
+  visite
+}
+
+/// Un point géolocalisé typé, rattaché à une entité. Remplace progressivement les couples
+/// latitude/longitude épars ; les colonnes historiques restent écrites en miroir le temps de la transition.
+/// Import d'un extrait core banking (Lot 6) : une ligne par fichier déposé, avec son rapport (rejets et raisons).
+model ImportSynchro {
+  id              Int       @id @default(autoincrement())
+  source          String    @db.VarChar(40)
+  table           String    @db.VarChar(30)
+  fichier         String    @db.VarChar(255)
+  statut          String    @default("en_cours") @db.VarChar(20)
+  lignesLues      Int       @default(0) @map("lignes_lues")
+  lignesImportees Int       @default(0) @map("lignes_importees")
+  lignesRejetees  Int       @default(0) @map("lignes_rejetees")
+  rapport         Json?
+  lanceParId      Int?      @map("lance_par_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  termineAt       DateTime? @map("termine_at")
+
+  lancePar Utilisateur? @relation(fields: [lanceParId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@map("imports_synchro")
+}
+
+model Localisation {
+  id             Int                @id @default(autoincrement())
+  type           TypeLocalisation
+  latitude       Decimal            @db.Decimal(10, 7)
+  longitude      Decimal            @db.Decimal(10, 7)
+  adresse        String?            @db.Text
+  libelle        String?            @db.VarChar(150)
+  precisionM     Int?               @map("precision_m")
+  source         SourceLocalisation @default(saisie_web)
+  principale     Boolean            @default(false)
+  clientId       Int?               @map("client_id")
+  prospectId     Int?               @map("prospect_id")
+  garantieId     Int?               @map("garantie_id")
+  pointServiceId Int?               @map("point_service_id")
+  marcheId       Int?               @map("marche_id")
+  photoId        Int?               @unique @map("photo_id")
+  zoneId         Int?               @map("zone_id")
+  releveParId    Int?               @map("releve_par_id")
+  releveAt       DateTime           @default(now()) @map("releve_at")
+  createdAt      DateTime           @default(now()) @map("created_at")
+
+  client       Client?       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  prospect     Prospect?     @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  garantie     Garantie?     @relation(fields: [garantieId], references: [id], onDelete: Cascade)
+  pointService PointService? @relation(fields: [pointServiceId], references: [id], onDelete: Cascade)
+  marche       Marche?       @relation(fields: [marcheId], references: [id], onDelete: Cascade)
+  photo        PieceJointe?  @relation(fields: [photoId], references: [id], onDelete: SetNull)
+  zone         Zone?         @relation(fields: [zoneId], references: [id], onDelete: SetNull)
+  relevePar    Utilisateur?  @relation("LocalisationRelevePar", fields: [releveParId], references: [id], onDelete: SetNull)
+
+  @@index([clientId])
+  @@index([prospectId])
+  @@index([garantieId])
+  @@index([zoneId])
+  @@map("localisations")
+}
+
+enum TypeRemboursement {
+  echeance
+  avance
+  regularisation
+}
+
+/// Part d'un remboursement imputée sur une échéance : la trace exacte de « quel paiement a couvert quoi ».
+model ImputationRemboursement {
+  id              Int      @id @default(autoincrement())
+  remboursementId Int      @map("remboursement_id")
+  echeanceId      Int      @map("echeance_id")
+  capital         Decimal  @default(0) @db.Decimal(15, 2)
+  interet         Decimal  @default(0) @db.Decimal(15, 2)
+  frais           Decimal  @default(0) @db.Decimal(15, 2)
+  tva             Decimal  @default(0) @db.Decimal(15, 2)
+  penalite        Decimal  @default(0) @db.Decimal(15, 2)
+  montant         Decimal  @db.Decimal(15, 2)
+  /// Ligne reconstituée après coup pour un remboursement antérieur à cette table (approximation).
+  reconstituee    Boolean  @default(false)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  remboursement Remboursement @relation(fields: [remboursementId], references: [id], onDelete: Cascade)
+  echeance      Echeance      @relation(fields: [echeanceId], references: [id], onDelete: Cascade)
+
+  @@index([remboursementId])
+  @@index([echeanceId])
+  @@map("imputations_remboursement")
 }

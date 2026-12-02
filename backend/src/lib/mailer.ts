@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { env } from '../config/env';
+import { journaliser } from './echanges';
 
 const transporter = nodemailer.createTransport({
   host: env.SMTP_HOST,
@@ -8,9 +9,34 @@ const transporter = nodemailer.createTransport({
   auth: env.SMTP_USER ? { user: env.SMTP_USER, pass: env.SMTP_PASS } : undefined,
 });
 
-async function send(to: string, subject: string, html: string) {
-  if (!env.SMTP_HOST) return; // skip if not configured
-  await transporter.sendMail({ from: env.SMTP_FROM, to, subject, html });
+export const smtpConfigure = () => Boolean(env.SMTP_HOST);
+
+/**
+ * Envoi d'un courriel, tracé dans le journal des échanges (sans le corps). Sans SMTP configuré, rien ne part
+ * mais la trace est conservée avec le statut « simulé » : on voit en recette ce qui serait envoyé.
+ * Ne lève jamais : un courriel manqué n'annule pas l'opération métier.
+ */
+async function send(to: string, subject: string, html: string): Promise<{ ok: boolean; simule: boolean; erreur?: string }> {
+  if (!smtpConfigure()) {
+    await journaliser({ systeme: 'email', direction: 'sortant', reference: to, statut: 'ok', requete: JSON.stringify({ to, subject, simule: true }) });
+    return { ok: true, simule: true };
+  }
+  const debut = Date.now();
+  try {
+    await transporter.sendMail({ from: env.SMTP_FROM, to, subject, html });
+    await journaliser({ systeme: 'email', direction: 'sortant', reference: to, statut: 'ok', dureeMs: Date.now() - debut, requete: JSON.stringify({ to, subject }) });
+    return { ok: true, simule: false };
+  } catch (e) {
+    const erreur = (e as Error).message;
+    await journaliser({ systeme: 'email', direction: 'sortant', reference: to, statut: 'echec', dureeMs: Date.now() - debut, requete: JSON.stringify({ to, subject }), reponse: erreur });
+    return { ok: false, simule: false, erreur };
+  }
+}
+
+/** Courriel libre à un client (notifications, campagnes) : texte simple mis en page dans le gabarit CECAW. */
+export async function envoyerEmailClient(opts: { to: string; sujet: string; texte: string }) {
+  const paragraphes = opts.texte.split(/\n{2,}/).map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+  return send(opts.to, opts.sujet, base(opts.sujet, paragraphes));
 }
 
 // ─── Templates ────────────────────────────────────────────────────────────────

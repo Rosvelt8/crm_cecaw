@@ -1,5 +1,5 @@
 import prisma from './prisma';
-import { appelerSysteme } from './echanges';
+import { appelerSysteme, journaliser } from './echanges';
 import { parametre } from './parametres';
 
 /**
@@ -104,9 +104,19 @@ export async function traiterFileSms(limite = 50) {
   let envoyes = 0;
   let echecs = 0;
 
+  // Mode simulation (démonstration, recette sans passerelle) : les messages sont « envoyés » et lisibles dans le journal, sans appel externe.
+  const simulation = await parametre<boolean>('communication.sms_simulation').catch(() => false);
+  let simules = 0;
+
   for (const m of dues) {
     if (!(await canalDisponible(m.canal))) {
-      const raison = m.canal === 'sms' ? 'Passerelle SMS non configurée (SMS_API_URL)' : 'Canal WhatsApp non configuré ou désactivé (WHATSAPP_TOKEN, communication.whatsapp_actif)';
+      if (simulation) {
+        await prisma.messageSms.update({ where: { id: m.id }, data: { statut: 'envoye', envoyeAt: new Date(), tentatives: m.tentatives + 1, erreur: 'SIMULE', prochaineTentativeAt: null } });
+        await journaliser({ systeme: m.canal, direction: 'sortant', reference: `${m.canal}:${m.id}`, statut: 'ok', requete: JSON.stringify({ to: m.telephone, message: m.message, simule: true }) });
+        envoyes++; simules++;
+        continue;
+      }
+      const raison = m.canal === 'sms' ? 'Envoi de SMS non activé' : 'WhatsApp non raccordé ou désactivé';
       await prisma.messageSms.update({ where: { id: m.id }, data: { statut: 'echec', erreur: raison, prochaineTentativeAt: null } });
       echecs++;
       continue;
@@ -129,7 +139,7 @@ export async function traiterFileSms(limite = 50) {
       echecs++;
     }
   }
-  return { traites: dues.length, envoyes, echecs };
+  return { traites: dues.length, envoyes, echecs, simules };
 }
 
 export async function renvoyerSms(id: number) {

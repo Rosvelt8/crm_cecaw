@@ -2,7 +2,8 @@ import { getJson, setJson } from './storage';
 import { sendPosition } from '../api/agents';
 import { createTransaction } from '../api/comptes';
 import { arriveeVisite, clotureVisite, demarrerTournee, photoVisite, terminerTournee } from '../api/tournees';
-import type { OperationTerrain, QueuedPosition, QueuedTransaction } from '../types';
+import { encaisser } from '../api/recouvrement';
+import type { OperationTerrain, QueuedPosition, QueuedTransaction, QueuedTransactionRefusee } from '../types';
 
 /**
  * Un agent de collecte travaille souvent hors couverture. Tout ce qui part vers
@@ -32,16 +33,27 @@ export async function flushPositions(agentId: number): Promise<number> {
   let sent = 0;
   for (const item of queue) {
     try {
-      await sendPosition(agentId, item.latitude, item.longitude);
+      await sendPosition(agentId, item.latitude, item.longitude, item.at);
       sent += 1;
-    } catch {
-      break;
+    } catch (e) {
+      // Une position refusée (agent inconnu, droit retiré) est périmée : on ne la rejoue pas.
+      if (!estRefus(e)) break;
+      sent += 1;
     }
   }
 
   await setJson('queuePositions', queue.slice(sent));
   return sent;
 }
+
+/** Une erreur 4xx (hors expiration de session, délai et limitation) est un refus métier ; le reste est un échec réseau ou serveur à rejouer. */
+export const estRefus = (e: unknown): boolean => {
+  const status = (e as { response?: { status?: number } })?.response?.status;
+  return typeof status === 'number' && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
+};
+
+const messageRefus = (e: unknown): string =>
+  (e as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Opération refusée par le serveur.';
 
 export async function queueTransaction(item: QueuedTransaction): Promise<void> {
   const queue = (await getJson<QueuedTransaction[]>('queueTransactions')) ?? [];
@@ -53,17 +65,33 @@ export async function queuedTransactionCount(): Promise<number> {
   return ((await getJson<QueuedTransaction[]>('queueTransactions')) ?? []).length;
 }
 
+export async function transactionsRefusees(): Promise<QueuedTransactionRefusee[]> {
+  return (await getJson<QueuedTransactionRefusee[]>('queueTransactionsRefusees')) ?? [];
+}
+
+export async function viderTransactionsRefusees(): Promise<void> {
+  await setJson('queueTransactionsRefusees', []);
+}
+
+export interface BilanTransactions { envoyees: number; refusees: number; restantes: number }
+
 /**
  * Rejoue les operations de collecte en attente. Contrairement aux positions,
  * une transaction perdue est un manque a gagner : on ne la retire de la file
- * qu'une fois acceptee par le serveur.
+ * qu'une fois acceptee par le serveur. Un refus du serveur (compte clos, solde
+ * insuffisant, journee cloturee...) est mis de cote avec son motif pour que
+ * l'agent le voie, sans bloquer les operations suivantes. Un echec reseau ou
+ * serveur arrete le rejeu : l'ordre des operations compte pour les soldes.
  */
-export async function flushTransactions(): Promise<number> {
+export async function flushTransactions(): Promise<BilanTransactions> {
   const queue = (await getJson<QueuedTransaction[]>('queueTransactions')) ?? [];
-  if (queue.length === 0) return 0;
+  const bilan: BilanTransactions = { envoyees: 0, refusees: 0, restantes: 0 };
+  if (queue.length === 0) return bilan;
 
-  let sent = 0;
-  for (const item of queue) {
+  const refusees = await transactionsRefusees();
+  let i = 0;
+  for (; i < queue.length; i++) {
+    const item = queue[i];
     try {
       await createTransaction(item.compteId, {
         type: item.type,
@@ -73,14 +101,19 @@ export async function flushTransactions(): Promise<number> {
         client_uid: item.uid,
         effectue_le: item.uid ? item.at : undefined,
       });
-      sent += 1;
-    } catch {
-      break;
+      bilan.envoyees += 1;
+    } catch (e) {
+      if (!estRefus(e)) break;
+      refusees.push({ ...item, message: messageRefus(e), statut: (e as { response?: { status?: number } }).response?.status ?? 0, refuseeLe: new Date().toISOString() });
+      bilan.refusees += 1;
     }
   }
 
-  await setJson('queueTransactions', queue.slice(sent));
-  return sent;
+  const reste = queue.slice(i);
+  bilan.restantes = reste.length;
+  await setJson('queueTransactions', reste);
+  if (bilan.refusees > 0) await setJson('queueTransactionsRefusees', refusees);
+  return bilan;
 }
 
 // Operations de terrain (tournees) ---------------------------------------------------------------
@@ -96,9 +129,6 @@ export async function queuedTerrainCount(): Promise<number> {
   return ((await getJson<OperationTerrain[]>('queueTerrain')) ?? []).length;
 }
 
-/** Une erreur avec reponse HTTP est un refus metier ; sans reponse, c'est le reseau qui manque. */
-const estRefus = (e: unknown) => Boolean((e as { response?: { status?: number } })?.response?.status);
-
 export async function executerOperation(op: OperationTerrain): Promise<{ conflit: boolean }> {
   switch (op.kind) {
     case 'demarrer': await demarrerTournee(op.tourneeId); return { conflit: false };
@@ -106,6 +136,7 @@ export async function executerOperation(op: OperationTerrain): Promise<{ conflit
     case 'arrivee': { const r = await arriveeVisite(op.visiteId, op.latitude, op.longitude, op.effectueLe); return { conflit: Boolean(r?.conflit) }; }
     case 'photo': await photoVisite(op.visiteId, op.uri, op.prisLe, op.latitude, op.longitude); return { conflit: false };
     case 'cloture': { const r = await clotureVisite(op.visiteId, op.corps); return { conflit: Boolean(r?.conflit) }; }
+    case 'encaissement': await encaisser(op.dossierId, op.corps); return { conflit: false };
   }
 }
 

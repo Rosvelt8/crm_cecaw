@@ -13,15 +13,19 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Kpi, fcfa } from '@/components/ui/kpi';
+import FormulaireEncaissement from '@/components/recouvrement/FormulaireEncaissement';
+import HistoriqueDossier from '@/components/recouvrement/HistoriqueDossier';
+import MiniCarte from '@/components/carte/MiniCarte';
 import { recouvrementApi } from '@/services/metierService';
 import { useCan } from '@/hooks/useCan';
 import { msg } from '@/lib/apiHelpers';
-import { formatDate, formatDateTime } from '@/lib/utils';
-import { CLASSES, STATUTS } from '@/lib/recouvrementLabels';
+import { cn, formatDate, formatDateTime } from '@/lib/utils';
+import { CLASSES, MODES, PROMESSES, STATUTS, TYPES_ENCAISSEMENT } from '@/lib/recouvrementLabels';
 
 const CANAUX: Record<string, string> = { sms: 'SMS', appel: 'Appel', visite: 'Visite', courrier: 'Courrier', email: 'Email' };
 const NIVEAUX = ['', 'Relance amiable', 'Rappel formel', 'Second avis / visite', 'Mise en demeure'];
 const demain = () => new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+type Onglet = 'synthese' | 'encaissements' | 'historique';
 
 export default function DossierRecouvrementPage() {
   const { id } = useParams<{ id: string }>();
@@ -30,19 +34,25 @@ export default function DossierRecouvrementPage() {
   const [d, setD] = useState<any>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [occupe, setOccupe] = useState(false);
+  const [onglet, setOnglet] = useState<Onglet>('synthese');
   const [rel, setRel] = useState({ canal: 'appel', message: '', resultat: '' });
   const [pro, setPro] = useState({ montant: 0, date: demain(), commentaire: '' });
   const [plan, setPlan] = useState({ nb: 3, date: demain() });
   const [esc, setEsc] = useState({ vers: 'precontentieux', motif: '' });
+  const [encaissements, setEncaissements] = useState<any[]>([]);
+  const [cleHisto, setCleHisto] = useState(0);
 
   const charger = useCallback(async () => {
     try { setD(await recouvrementApi.obtenir(dossierId)); setErreur(null); } catch (e) { setErreur(msg(e, 'Dossier introuvable')); }
   }, [dossierId]);
-  useEffect(() => { void charger(); }, [charger]);
+  const chargerEncaissements = useCallback(async () => {
+    try { setEncaissements((await recouvrementApi.encaissements({ dossier_id: dossierId, per_page: 100 })).items); } catch { setEncaissements([]); }
+  }, [dossierId]);
+  useEffect(() => { void charger(); void chargerEncaissements(); }, [charger, chargerEncaissements]);
 
   const agir = async (fn: () => Promise<unknown>, ok: string) => {
     setOccupe(true);
-    try { await fn(); toast.success(ok); await charger(); } catch (e) { toast.error(msg(e)); } finally { setOccupe(false); }
+    try { await fn(); toast.success(ok); await charger(); await chargerEncaissements(); setCleHisto((k) => k + 1); } catch (e) { toast.error(msg(e)); } finally { setOccupe(false); }
   };
 
   /** Position de l'appareil : indispensable pour une visite de recouvrement (preuve de passage). */
@@ -59,6 +69,7 @@ export default function DossierRecouvrementPage() {
   const planOuvert = d.plans.find((p: any) => ['propose', 'actif'].includes(p.statut));
   const relancer = can('recouvrement:EXECUTE');
   const escalader = can('recouvrement:APPROVE');
+  const promesseEnCours = d.promesses.find((p: any) => ['en_cours', 'partielle'].includes(p.statut));
 
   return (
     <div className="space-y-4">
@@ -73,14 +84,72 @@ export default function DossierRecouvrementPage() {
         {d.agent ? ` · agent ${d.agent.prenom} ${d.agent.nom}` : ' · non assigné'}
       </p>
 
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         <Kpi label="Retard" valeur={`${d.joursRetard} j`} ton={d.joursRetard > 90 ? 'mauvais' : 'alerte'} precision={`${d.nbEcheancesImpayees} échéance(s)`} />
         <Kpi label="Impayé" valeur={fcfa(d.montantImpaye)} />
-        <Kpi label="Pénalités" valeur={fcfa(d.penalites)} />
+        <Kpi label="Pénalités" valeur={fcfa(d.penalites)} precision={planOuvert?.statut === 'actif' ? 'gelées (plan actif)' : undefined} />
+        <Kpi label="Recouvré" valeur={fcfa(d.montantRecouvre)} ton="bon" />
         <Kpi label="Capital restant dû" valeur={fcfa(d.capitalRestantDu)} />
         <Kpi label="Relance" valeur={`${d.niveauAtteint} / ${d.niveauRequis}`} ton={d.niveauAtteint < d.niveauRequis ? 'mauvais' : 'bon'} precision={NIVEAUX[d.niveauRequis]} />
       </div>
 
+      <div className="flex gap-1 border-b">
+        {([['synthese', 'Synthèse'], ['encaissements', `Encaissements (${encaissements.length})`], ['historique', 'Historique']] as const).map(([k, l]) => (
+          <button key={k} type="button" onClick={() => setOnglet(k)} className={cn('px-4 py-2 text-sm -mb-px border-b-2 transition', onglet === k ? 'border-brand-600 font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>{l}</button>
+        ))}
+      </div>
+
+      {onglet === 'encaissements' && (
+        <div className="grid lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 space-y-4">
+            {peutAgir && relancer ? (
+              <FormulaireEncaissement
+                titre="Encaisser sur ce dossier"
+                simuler={(c) => recouvrementApi.simulerEncaissement(dossierId, c)}
+                encaisser={(c) => recouvrementApi.encaisser(dossierId, c)}
+                apresSucces={async () => { await charger(); await chargerEncaissements(); setCleHisto((k) => k + 1); }}
+              />
+            ) : (
+              <p className="rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">{clos ? 'Dossier clos : les paiements se saisissent depuis le crédit.' : 'Dossier au contentieux : encaissement réservé à la caisse depuis le crédit.'}</p>
+            )}
+            <Card>
+              <CardHeader><CardTitle className="text-base">Encaissements de ce dossier</CardTitle></CardHeader>
+              <CardContent className="p-0 overflow-x-auto">
+                {encaissements.length === 0 ? <p className="p-4 text-sm text-muted-foreground">Aucun encaissement depuis l'ouverture du dossier.</p> : (
+                  <table className="w-full text-sm"><thead className="bg-muted text-xs uppercase text-muted-foreground"><tr><th className="px-3 py-2 text-left">Date</th><th className="px-3 py-2 text-left">Type</th><th className="px-3 py-2 text-right">Montant</th><th className="px-3 py-2 text-left">Mode</th><th className="px-3 py-2 text-left">Imputé sur</th><th className="px-3 py-2 text-left">Reçu par</th></tr></thead>
+                    <tbody>{encaissements.map((r) => (
+                      <tr key={r.id} className="border-t"><td className="px-3 py-1.5">{formatDate(r.datePaiement)}</td><td className="px-3 py-1.5">{TYPES_ENCAISSEMENT[r.type] ?? r.type}</td><td className="px-3 py-1.5 text-right tabular-nums">{fcfa(r.montant)}</td><td className="px-3 py-1.5">{MODES[r.mode] ?? r.mode}{r.reference ? ` · ${r.reference}` : ''}</td><td className="px-3 py-1.5 text-xs text-muted-foreground">{(r.imputations ?? []).map((i: any) => `n°${i.echeance?.numero}`).join(', ')}</td><td className="px-3 py-1.5 text-xs">{r.recuPar ? `${r.recuPar.prenom} ${r.recuPar.nom}` : ''}</td></tr>
+                    ))}</tbody></table>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+          <div className="space-y-4">
+            <Card>
+              <CardHeader><CardTitle className="text-base">Échéances impayées</CardTitle></CardHeader>
+              <CardContent className="space-y-1 text-sm">
+                {d.echeances_impayees.length === 0 && <p className="text-muted-foreground">Aucune échéance échue.</p>}
+                {d.echeances_impayees.map((e: any) => <p key={e.id} className="flex justify-between"><span>n°{e.numero} · {formatDate(e.dateEcheance)}</span><span className="tabular-nums">{fcfa(Number(e.montantTotal) + Number(e.penalite) - Number(e.montantPaye))}</span></p>)}
+              </CardContent>
+            </Card>
+            {promesseEnCours && (
+              <Card>
+                <CardHeader><CardTitle className="text-base">Promesse en cours</CardTitle></CardHeader>
+                <CardContent className="text-sm space-y-1">
+                  <p>{fcfa(promesseEnCours.montant)} avant le {formatDate(promesseEnCours.datePromise)}</p>
+                  <p className="text-muted-foreground">Reçu : {fcfa(promesseEnCours.montantRecu ?? 0)} · <Badge variant={PROMESSES[promesseEnCours.statut].v}>{PROMESSES[promesseEnCours.statut].l}</Badge></p>
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </div>
+      )}
+
+      {onglet === 'historique' && (
+        <Card><CardContent className="pt-4"><HistoriqueDossier key={cleHisto} charger={(q) => recouvrementApi.historique(dossierId, q)} /></CardContent></Card>
+      )}
+
+      {onglet === 'synthese' && (
       <div className="grid lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-4">
           {peutAgir && relancer && (
@@ -104,7 +173,14 @@ export default function DossierRecouvrementPage() {
           )}
 
           <Card>
-            <CardHeader><CardTitle className="text-base">Historique des relances ({d.relances.length})</CardTitle></CardHeader>
+            <CardHeader><CardTitle className="text-base">Sur la carte</CardTitle></CardHeader>
+            <CardContent>
+              <MiniCarte filtres={{ types: ['impayes', 'clients', 'relances', 'garanties'], client_id: d.client.id }} hauteur={240} titre="Client, dossier, visites de recouvrement et garanties" />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader><CardTitle className="text-base">Relances ({d.relances.length})</CardTitle></CardHeader>
             <CardContent className="space-y-2">
               {d.relances.length === 0 && <p className="text-sm text-muted-foreground">Aucune relance.</p>}
               {d.relances.map((r: any) => (
@@ -134,14 +210,16 @@ export default function DossierRecouvrementPage() {
               {d.promesses.map((p: any) => (
                 <div key={p.id} className="rounded-md border p-2 text-sm">
                   <p className="font-medium">{fcfa(p.montant)} avant le {formatDate(p.datePromise)}</p>
-                  <div className="flex items-center justify-between"><Badge variant={p.statut === 'tenue' ? 'success' : p.statut === 'rompue' ? 'destructive' : p.statut === 'en_cours' ? 'info' : 'outline'}>{p.statut.replace('_', ' ')}</Badge>
-                    {p.statut === 'en_cours' && relancer && <span className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => agir(() => recouvrementApi.traiterPromesse(dossierId, p.id, { statut: 'tenue' }), 'Promesse tenue')}>Tenue</Button><Button size="sm" variant="ghost" onClick={() => agir(() => recouvrementApi.traiterPromesse(dossierId, p.id, { statut: 'rompue' }), 'Promesse rompue')}>Rompue</Button></span>}</div>
+                  {p.montantRecu != null && <p className="text-xs text-muted-foreground">Reçu : {fcfa(p.montantRecu)}</p>}
+                  <div className="flex items-center justify-between"><Badge variant={PROMESSES[p.statut]?.v ?? 'outline'}>{PROMESSES[p.statut]?.l ?? p.statut}</Badge>
+                    {['en_cours', 'partielle'].includes(p.statut) && relancer && <span className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => agir(() => recouvrementApi.traiterPromesse(dossierId, p.id, { statut: 'tenue' }), 'Promesse tenue')}>Tenue</Button><Button size="sm" variant="ghost" onClick={() => agir(() => recouvrementApi.traiterPromesse(dossierId, p.id, { statut: 'rompue' }), 'Promesse rompue')}>Rompue</Button></span>}</div>
                 </div>
               ))}
               {peutAgir && relancer && (
                 <div className="space-y-2 pt-2 border-t">
                   <div className="grid grid-cols-2 gap-2"><Input type="number" min={0} placeholder="Montant" value={pro.montant || ''} onChange={(e) => setPro({ ...pro, montant: Number(e.target.value) })} /><Input type="date" value={pro.date} onChange={(e) => setPro({ ...pro, date: e.target.value })} /></div>
                   <Button size="sm" variant="outline" disabled={occupe || pro.montant <= 0} onClick={() => agir(() => recouvrementApi.promesse(dossierId, { montant: pro.montant, date_promise: pro.date }), 'Promesse enregistrée')}>Enregistrer la promesse</Button>
+                  <p className="text-xs text-muted-foreground">Les encaissements saisis sur ce dossier alimentent la promesse en cours : tenue quand le montant est atteint, partielle sinon.</p>
                 </div>
               )}
             </CardContent>
@@ -162,7 +240,7 @@ export default function DossierRecouvrementPage() {
                 <div className="space-y-2 pt-2 border-t">
                   <div className="grid grid-cols-2 gap-2"><Input type="number" min={2} max={24} value={plan.nb} onChange={(e) => setPlan({ ...plan, nb: Number(e.target.value) })} /><Input type="date" value={plan.date} onChange={(e) => setPlan({ ...plan, date: e.target.value })} /></div>
                   <Button size="sm" variant="outline" disabled={occupe} onClick={() => agir(() => recouvrementApi.plan(dossierId, { nb_echeances: plan.nb, premiere_date: plan.date }), 'Plan proposé')}>Proposer un plan en {plan.nb} échéances</Button>
-                  <p className="text-xs text-muted-foreground">Le plan couvre l'impayé et les pénalités. Sa validation revient à une autre personne.</p>
+                  <p className="text-xs text-muted-foreground">Le plan couvre l'impayé et les pénalités ; une fois validé, les pénalités sont gelées. Sa validation revient à une autre personne.</p>
                 </div>
               )}
             </CardContent>
@@ -183,6 +261,7 @@ export default function DossierRecouvrementPage() {
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

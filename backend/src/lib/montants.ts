@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import prisma from './prisma';
+import { normaliserTelephone } from './sms';
 import { pointDansGeoJSON } from './geo';
 
 /**
@@ -47,9 +48,28 @@ export async function zoneDuPoint(lat: number | null | undefined, lng: number | 
  * Rattrapage au démarrage : convertit les revenus saisis en texte et rattache aux zones
  * les clients et prospects géolocalisés qui n'en ont pas. Idempotent, par lots.
  */
-export async function rattraperDonnees(): Promise<{ revenus: number; zones: number }> {
+export async function rattraperDonnees(): Promise<{ revenus: number; zones: number; telephones: number }> {
   let revenus = 0;
   let zonesAffectees = 0;
+  let telephones = 0;
+
+  // Téléphone au format international : base de la détection des doublons.
+  for (const modele of ['client', 'prospect'] as const) {
+    const delegue = prisma[modele] as unknown as {
+      findMany: (a: unknown) => Promise<{ id: number; telephone: string }[]>;
+      update: (a: unknown) => Promise<unknown>;
+    };
+    let curseur = 0;
+    for (;;) {
+      const lot = await delegue.findMany({ where: { telephoneNormalise: null, id: { gt: curseur } }, orderBy: { id: 'asc' }, take: 500, select: { id: true, telephone: true } });
+      if (lot.length === 0) break;
+      for (const r of lot) {
+        const n = normaliserTelephone(r.telephone);
+        if (n) { await delegue.update({ where: { id: r.id }, data: { telephoneNormalise: n } }); telephones++; }
+        curseur = r.id;
+      }
+    }
+  }
 
   for (const modele of ['client', 'prospect'] as const) {
     const delegue = prisma[modele] as unknown as {
@@ -86,5 +106,32 @@ export async function rattraperDonnees(): Promise<{ revenus: number; zones: numb
       }
     }
   }
-  return { revenus, zones: zonesAffectees };
+  return { revenus, zones: zonesAffectees, telephones };
+}
+
+/**
+ * Recalcule la zone de tous les clients et prospects géolocalisés : à appeler quand un périmètre de zone
+ * est créé, modifié ou supprimé (le rattrapage au démarrage ne traite que ceux qui n'ont pas de zone).
+ * Un point hors de tout périmètre perd sa zone. Renvoie le nombre de fiches modifiées.
+ */
+export async function recalculerZones(): Promise<number> {
+  viderCacheZones();
+  let modifies = 0;
+  for (const modele of ['client', 'prospect'] as const) {
+    const delegue = prisma[modele] as unknown as {
+      findMany: (a: unknown) => Promise<{ id: number; latitude: unknown; longitude: unknown; zoneId: number | null }[]>;
+      update: (a: unknown) => Promise<unknown>;
+    };
+    let curseur = 0;
+    for (;;) {
+      const lot = await delegue.findMany({ where: { latitude: { not: null }, longitude: { not: null }, id: { gt: curseur } }, orderBy: { id: 'asc' }, take: 500, select: { id: true, latitude: true, longitude: true, zoneId: true } });
+      if (lot.length === 0) break;
+      for (const r of lot) {
+        const z = await zoneDuPoint(Number(r.latitude), Number(r.longitude));
+        if (z !== r.zoneId) { await delegue.update({ where: { id: r.id }, data: { zoneId: z } }); modifies++; }
+        curseur = r.id;
+      }
+    }
+  }
+  return modifies;
 }

@@ -13,6 +13,12 @@ router.get('/scores', can('crm:VIEW'), ctrl.listScores);
 router.post('/scores/recalculer', can('crm:UPDATE'), ctrl.recalculerScores);
 router.post('/appetences/recalculer', can('crm:UPDATE'), ctrl.recalculerAppetences);
 
+// Doublons : recherche à la volée (formulaires), rapport des paires existantes, fusion.
+router.get('/doublons', can('crm:VIEW'), ctrl.rechercherDoublons);
+router.get('/doublons/rapport', can('crm:EXPORT', 'crm:APPROVE'), ctrl.rapportDoublons);
+router.post('/:id/fusionner', can('crm:APPROVE'), ctrl.fusionner);
+
+router.get('/stats', can('crm:VIEW'), ctrl.stats);
 router.get('/', can('crm:VIEW'), ctrl.list);
 router.get('/:id', can('crm:VIEW'), ctrl.getOne);
 router.get('/:id/synthese', can('crm:VIEW'), ctrl.synthese);

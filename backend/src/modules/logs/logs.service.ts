@@ -1,13 +1,15 @@
 import prisma from '../../lib/prisma';
 import { JwtPayload } from '../../middleware/auth';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
+import { portee, whereLogs } from '../../lib/portee';
 
 export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   const { skip, take, page, perPage } = parsePagination(query);
   const where: Record<string, unknown> = {};
 
-  if (actor.role !== 'admin' && actor.agenceId) where.agenceId = actor.agenceId;
-  if (query.agence_id && actor.role === 'admin') where.agenceId = parseInt(query.agence_id as string, 10);
+  const p = await portee(actor);
+  Object.assign(where, whereLogs(p));
+  if (query.agence_id && p.niveau === 'global') where.agenceId = parseInt(query.agence_id as string, 10);
   if (query.utilisateur_id) where.utilisateurId = parseInt(query.utilisateur_id as string, 10);
   if (query.module) where.module = query.module;
   if (query.action_type) where.action = { startsWith: query.action_type };

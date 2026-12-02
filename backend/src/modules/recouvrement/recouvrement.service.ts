@@ -8,7 +8,10 @@ import { arrondi } from '../../lib/finance/grilleAnalyse';
 import { parametre, parametreNombre } from '../../lib/parametres';
 import { emettre } from '../../lib/notifier';
 import { archiverSansBloquer } from '../../lib/archivage';
-import { marquerRetards } from '../credit/credit.service';
+import { marquerRetards, imputerRemboursement, calculerImputation, type CorpsRemboursement } from '../credit/credit.service';
+import { consignerActe, droitsEffectifs } from '../../lib/rbac';
+import { whereDemandes } from '../../lib/portee';
+import { portee, whereDossiersRecouvrement } from '../../lib/portee';
 
 const JOUR_MS = 86_400_000;
 const ETATS_CLOS: StatutRecouvrement[] = ['regularise', 'irrecouvrable'];
@@ -63,22 +66,29 @@ export async function traiterDemande(demandeId: number): Promise<'ouvert' | 'mis
     where: { id: demandeId },
     include: { echeances: { orderBy: { numero: 'asc' } }, parametrage: true, client: true, produit: { select: { nom: true } } },
   });
-  if (!demande || demande.statut !== 'decaissee') return 'rien';
+  if (!demande) return 'rien';
+  // Un crédit soldé passe `cloturee` au dernier remboursement : son dossier doit être régularisé, pas oublié.
+  if (demande.statut !== 'decaissee' && demande.statut !== 'cloturee') return 'rien';
 
   const aujourdhui = debutJour();
   const tauxPen = Number(demande.parametrage?.tauxPenaliteRetard ?? 0);
-  const enRetard = demande.echeances.filter((e) => e.statut !== 'payee' && e.dateEcheance < aujourdhui);
+  // Délai de grâce (paramètre) : une échéance n'est « en retard » qu'au-delà de ce nombre de jours.
+  const grace = await parametreNombre('recouvrement.delai_grace_jours').catch(() => 0);
+  const limiteRetard = new Date(aujourdhui.getTime() - Math.max(0, grace) * JOUR_MS);
+  const enRetard = demande.statut === 'cloturee' ? [] : demande.echeances.filter((e) => e.statut !== 'payee' && e.dateEcheance < limiteRetard);
 
   const dossier = await prisma.dossierRecouvrement.findFirst({ where: { demandeId, statut: { notIn: ETATS_CLOS } }, orderBy: { id: 'desc' } });
+  // Pendant un plan de régularisation actif, les pénalités sont gelées : le client respecte un accord.
+  const planActif = dossier ? await prisma.planRegularisation.findFirst({ where: { dossierId: dossier.id, statut: 'actif' }, select: { id: true } }) : null;
 
   if (enRetard.length === 0) {
     if (dossier) {
       const recouvre = await prisma.remboursement.aggregate({ _sum: { montant: true }, where: { demandeId, datePaiement: { gte: dossier.ouvertAt } } });
       await prisma.dossierRecouvrement.update({
         where: { id: dossier.id },
-        data: { statut: 'regularise', clotureAt: new Date(), motifCloture: 'Toutes les échéances échues sont soldées.', montantImpaye: 0, penalites: 0, joursRetard: 0, montantRecouvre: Number(recouvre._sum.montant ?? 0) },
+        data: { statut: 'regularise', clotureAt: new Date(), motifCloture: demande.statut === 'cloturee' ? 'Crédit soldé et clôturé.' : 'Toutes les échéances échues sont soldées.', montantImpaye: 0, penalites: 0, joursRetard: 0, montantRecouvre: Number(recouvre._sum.montant ?? 0) },
       });
-      await prisma.promessePaiement.updateMany({ where: { dossierId: dossier.id, statut: 'en_cours' }, data: { statut: 'tenue', traiteAt: new Date() } });
+      await prisma.promessePaiement.updateMany({ where: { dossierId: dossier.id, statut: { in: ['en_cours', 'partielle'] } }, data: { statut: 'tenue', traiteAt: new Date() } });
       await prisma.planRegularisation.updateMany({ where: { dossierId: dossier.id, statut: 'actif' }, data: { statut: 'termine' } });
       return 'regularise';
     }
@@ -92,7 +102,7 @@ export async function traiterDemande(demandeId: number): Promise<'ouvert' | 'mis
   for (const e of enRetard) {
     const jours = Math.floor((aujourdhui.getTime() - e.dateEcheance.getTime()) / JOUR_MS);
     const base = Math.max(0, Number(e.montantTotal) - Number(e.montantPaye));
-    const penalite = calculerPenalite(base, tauxPen, jours);
+    const penalite = planActif ? Number(e.penalite) : calculerPenalite(base, tauxPen, jours);
     if (Math.abs(penalite - Number(e.penalite)) > 0.004) await prisma.echeance.update({ where: { id: e.id }, data: { penalite } });
     montantImpaye += base;
     penalitesTotales += penalite;
@@ -129,7 +139,8 @@ export async function traiterDemande(demandeId: number): Promise<'ouvert' | 'mis
     return 'ouvert';
   }
 
-  await prisma.dossierRecouvrement.update({ where: { id: dossier.id }, data: donneesCommunes });
+  const recouvre = await prisma.remboursement.aggregate({ _sum: { montant: true }, where: { demandeId, datePaiement: { gte: dossier.ouvertAt } } });
+  await prisma.dossierRecouvrement.update({ where: { id: dossier.id }, data: { ...donneesCommunes, montantRecouvre: Number(recouvre._sum.montant ?? 0) } });
   await appliquerRelanceAutomatique(dossier.id, requis, dossier.niveauAtteint, { client: nomClient, jours: joursRetard, montant: Math.round(montantImpaye), telephone: demande.client.telephone, agenceId: dossier.agenceId });
   return 'mis_a_jour';
 }
@@ -142,7 +153,9 @@ async function appliquerRelanceAutomatique(dossierId: number, requis: number, at
     prisma.relanceRecouvrement.create({
       data: { dossierId, niveau: requis, canal: auto ? 'sms' : 'appel', automatique: true, message: auto ? `Avis automatique de niveau ${requis} envoyé au client.` : `Niveau ${requis} atteint : relance à effectuer.` },
     }),
-    prisma.dossierRecouvrement.update({ where: { id: dossierId }, data: { niveauAtteint: requis, derniereRelanceAt: new Date(), statut: 'en_relance' } }),
+    prisma.dossierRecouvrement.update({ where: { id: dossierId }, data: { niveauAtteint: requis, derniereRelanceAt: new Date() } }),
+    // Une promesse en cours, un plan actif ou une escalade ne sont pas écrasés par l'avis automatique.
+    prisma.dossierRecouvrement.updateMany({ where: { id: dossierId, statut: { in: ['ouvert', 'en_relance'] } }, data: { statut: 'en_relance' } }),
   ]).catch(() => undefined);
   if (auto) {
     void emettre(`recouvrement.niveau_${Math.min(requis, 4)}`, { entiteType: 'dossier_recouvrement', entiteId: dossierId, agenceId: ctx.agenceId, donnees: { jours: ctx.jours, montant: ctx.montant, telephone: ctx.telephone } });
@@ -155,10 +168,15 @@ export async function traiterPromessesEtPlans(): Promise<{ promessesRompues: num
   const aujourdhui = debutJour();
 
   const echues = await prisma.promessePaiement.findMany({
-    where: { statut: 'en_cours', datePromise: { lt: aujourdhui }, dossier: { statut: { notIn: ETATS_CLOS } } },
+    where: { statut: { in: ['en_cours', 'partielle'] }, datePromise: { lt: aujourdhui }, dossier: { statut: { notIn: ETATS_CLOS } } },
     include: { dossier: { select: { id: true, reference: true, agenceId: true, agentId: true, statut: true } } },
   });
   for (const p of echues) {
+    // Une promesse n'est rompue que si les encaissements reçus restent inférieurs au montant promis.
+    if (Number(p.montantRecu ?? 0) >= Number(p.montant) - 0.005) {
+      await prisma.promessePaiement.update({ where: { id: p.id }, data: { statut: 'tenue', traiteAt: new Date() } });
+      continue;
+    }
     await prisma.$transaction([
       prisma.promessePaiement.update({ where: { id: p.id }, data: { statut: 'rompue', traiteAt: new Date() } }),
       ...(p.dossier.statut === 'promesse' ? [prisma.dossierRecouvrement.update({ where: { id: p.dossierId }, data: { statut: 'en_relance' } })] : []),
@@ -224,10 +242,7 @@ export async function detecterImpayes() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function perimetre(actor: JwtPayload): Promise<Prisma.DossierRecouvrementWhereInput> {
-  const roles = await rolesEffectifs(actor.sub, actor.role);
-  if (['R03', 'R14', 'R15'].some((r) => roles.has(r))) return {};
-  if (['R04', 'R12'].some((r) => roles.has(r))) return actor.agenceId ? { agenceId: actor.agenceId } : { id: -1 };
-  return { agentId: actor.sub };
+  return whereDossiersRecouvrement(await portee(actor));
 }
 
 async function dossierVisible(actor: JwtPayload, id: number) {
@@ -343,7 +358,7 @@ export async function creerPromesse(actor: JwtPayload, id: number, c: { montant:
 
 export async function traiterPromesse(actor: JwtPayload, id: number, promesseId: number, c: { statut: 'tenue' | 'rompue' | 'annulee'; montant_recu?: number }) {
   const d = await dossierVisible(actor, id);
-  const r = await prisma.promessePaiement.updateMany({ where: { id: promesseId, dossierId: id, statut: 'en_cours' }, data: { statut: c.statut, montantRecu: c.montant_recu ?? null, traiteAt: new Date() } });
+  const r = await prisma.promessePaiement.updateMany({ where: { id: promesseId, dossierId: id, statut: { in: ['en_cours', 'partielle'] } }, data: { statut: c.statut, ...(c.montant_recu !== undefined && { montantRecu: c.montant_recu }), traiteAt: new Date() } });
   if (r.count === 0) throw new ErreurMetier('Promesse introuvable ou déjà traitée.', 404);
   if (c.statut !== 'tenue' && d.statut === 'promesse') await prisma.dossierRecouvrement.update({ where: { id }, data: { statut: 'en_relance' } });
   await journal(actor, 'PROMESSE_TRAITEE', id, `Promesse ${promesseId} : ${c.statut}`);
@@ -467,4 +482,143 @@ export async function tableauDeBord(actor: JwtPayload, agenceId?: number) {
     par_classe: parClasse.map((c) => ({ classe: c.classe, nb: c._count, montant: Number(c._sum.montantImpaye ?? 0), capital: Number(c._sum.capitalRestantDu ?? 0) })),
     par_statut: parStatut.map((c) => ({ statut: c.statut, nb: c._count, montant: Number(c._sum.montantImpaye ?? 0) })),
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Encaissements depuis le recouvrement, suivi global et historique
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type CorpsEncaissement = CorpsRemboursement;
+
+/** Aperçu d'un encaissement (remboursement ou avance) avant confirmation, sans écriture. */
+export async function simulerEncaissement(actor: JwtPayload, id: number, c: CorpsEncaissement) {
+  const d = await dossierVisible(actor, id);
+  const droits = await droitsEffectifs(actor.sub, actor.role);
+  return calculerImputation(d.demandeId, c, { forcerAvance: droits.has('recouvrement:APPROVE') });
+}
+
+/**
+ * Encaissement enregistré depuis un dossier de recouvrement : l'agent de recouvrement (R11)
+ * n'a pas le périmètre crédit, c'est le dossier qui lui ouvre l'imputation. La promesse en
+ * cours est tenue ou partielle selon le cumul reçu ; le dossier se met à jour aussitôt.
+ */
+export async function encaisser(actor: JwtPayload, id: number, c: CorpsEncaissement) {
+  const d = await dossierVisible(actor, id);
+  if (ETATS_CLOS.includes(d.statut)) throw new ErreurMetier('Ce dossier est clos : encaissez depuis le crédit.', 409);
+  const resultat = await imputerRemboursement(actor, d.demandeId, c, { dossierId: id });
+  if (resultat.deja_enregistre) return { ...resultat, dossier: await prisma.dossierRecouvrement.findUnique({ where: { id } }) };
+
+  const promesse = await prisma.promessePaiement.findFirst({ where: { dossierId: id, statut: { in: ['en_cours', 'partielle'] } }, orderBy: { createdAt: 'desc' } });
+  if (promesse) {
+    const cumul = arrondi(Number(promesse.montantRecu ?? 0) + c.montant);
+    const tenue = cumul >= Number(promesse.montant) - 0.005;
+    await prisma.promessePaiement.update({ where: { id: promesse.id }, data: { montantRecu: cumul, statut: tenue ? 'tenue' : 'partielle', ...(tenue && { traiteAt: new Date() }) } });
+  }
+  await consignerActe('dossier_recouvrement', id, 'encaissement', actor.sub, `${c.montant} (${resultat.type})`);
+  await journal(actor, 'ENCAISSEMENT', id, `${resultat.type === 'avance' ? 'Avance' : 'Encaissement'} de ${c.montant} sur ${d.reference}`);
+  return { ...resultat, dossier: await prisma.dossierRecouvrement.findUnique({ where: { id } }) };
+}
+
+/** Tous les encaissements du périmètre : par agent, agence, dossier, période, mode ou type. */
+export async function listerEncaissements(actor: JwtPayload, q: Record<string, unknown>) {
+  const { skip, take, page, perPage } = parsePagination(q);
+  const p = await portee(actor);
+  const where: Prisma.RemboursementWhereInput = {
+    OR: [{ dossierRecouvrement: whereDossiersRecouvrement(p) }, { demande: whereDemandes(p) }],
+  };
+  if (q.dossier_id) where.dossierRecouvrementId = parseInt(String(q.dossier_id), 10);
+  if (q.agent_id) where.dossierRecouvrement = { agentId: parseInt(String(q.agent_id), 10) };
+  if (q.agence_id) where.demande = { agenceId: parseInt(String(q.agence_id), 10) };
+  if (q.mode) where.mode = q.mode as never;
+  if (q.type) where.type = q.type as never;
+  if (q.recouvrement === 'true') where.dossierRecouvrementId = { not: null };
+  if (q.date_debut || q.date_fin) {
+    where.datePaiement = {};
+    if (q.date_debut) where.datePaiement.gte = new Date(String(q.date_debut));
+    if (q.date_fin) { const f = new Date(String(q.date_fin)); f.setUTCHours(23, 59, 59, 999); where.datePaiement.lte = f; }
+  }
+  if (q.search) {
+    const s = String(q.search);
+    where.AND = [{ OR: [{ demande: { reference: { contains: s, mode: 'insensitive' } } }, { demande: { client: { nom: { contains: s, mode: 'insensitive' } } } }, { demande: { client: { prenom: { contains: s, mode: 'insensitive' } } } }, { reference: { contains: s, mode: 'insensitive' } }] }];
+  }
+  const [items, total, somme] = await Promise.all([
+    prisma.remboursement.findMany({
+      where, skip, take, orderBy: [{ datePaiement: 'desc' }, { id: 'desc' }],
+      include: {
+        demande: { select: { id: true, reference: true, client: { select: { id: true, nom: true, prenom: true, telephone: true } }, agence: { select: { id: true, nom: true } } } },
+        dossierRecouvrement: { select: { id: true, reference: true, agent: { select: { id: true, prenom: true, nom: true } } } },
+        recuPar: { select: { id: true, prenom: true, nom: true } },
+        imputations: { select: { echeanceId: true, montant: true, echeance: { select: { numero: true } } } },
+      },
+    }),
+    prisma.remboursement.count({ where }),
+    prisma.remboursement.aggregate({ _sum: { montant: true }, where }),
+  ]);
+  return { items, meta: { ...paginationMeta(page, perPage, total), total_montant: Number(somme._sum.montant ?? 0) } };
+}
+
+export interface EntreeHistorique {
+  date: Date;
+  type: 'encaissement' | 'relance' | 'promesse' | 'plan' | 'dossier' | 'escalade' | 'acte' | 'journal';
+  libelle: string;
+  montant?: number;
+  acteur?: { id: number; prenom: string; nom: string } | null;
+  details?: Record<string, unknown>;
+}
+
+/** Fil chronologique fusionné d'un crédit et de ses dossiers de recouvrement. */
+async function construireHistorique(demandeId: number, dossierIds: number[], q: Record<string, unknown>) {
+  const acteur = { select: { id: true, prenom: true, nom: true } };
+  const [remboursements, relances, promesses, plans, dossiers, actes, logs] = await Promise.all([
+    prisma.remboursement.findMany({ where: { demandeId }, include: { recuPar: acteur, imputations: { include: { echeance: { select: { numero: true } } } }, dossierRecouvrement: { select: { reference: true } } } }),
+    dossierIds.length ? prisma.relanceRecouvrement.findMany({ where: { dossierId: { in: dossierIds } }, include: { agent: acteur } }) : [],
+    dossierIds.length ? prisma.promessePaiement.findMany({ where: { dossierId: { in: dossierIds } }, include: { creePar: acteur } }) : [],
+    dossierIds.length ? prisma.planRegularisation.findMany({ where: { dossierId: { in: dossierIds } }, include: { creePar: acteur, valideePar: acteur, lignes: { orderBy: { numero: 'asc' } } } }) : [],
+    dossierIds.length ? prisma.dossierRecouvrement.findMany({ where: { id: { in: dossierIds } }, include: { agent: acteur } }) : [],
+    prisma.acteWorkflow.findMany({ where: { OR: [{ entiteType: 'demande', entiteId: demandeId }, ...(dossierIds.length ? [{ entiteType: 'dossier_recouvrement', entiteId: { in: dossierIds } }] : [])] }, include: { acteur } }),
+    prisma.log.findMany({ where: { OR: [{ entiteType: 'demande_credit', entiteId: String(demandeId) }, ...(dossierIds.length ? [{ entiteType: 'dossier_recouvrement', entiteId: { in: dossierIds.map(String) } }] : [])] }, include: { utilisateur: acteur } }),
+  ]);
+  const entrees: EntreeHistorique[] = [];
+  for (const r of remboursements) {
+    entrees.push({ date: r.datePaiement, type: 'encaissement', libelle: `${r.type === 'avance' ? 'Avance' : r.type === 'regularisation' ? 'Régularisation' : 'Remboursement'} de ${Number(r.montant)} (${r.mode})${r.dossierRecouvrement ? ` · dossier ${r.dossierRecouvrement.reference}` : ''}`, montant: Number(r.montant), acteur: r.recuPar, details: { id: r.id, type: r.type, mode: r.mode, reference: r.reference, imputations: r.imputations.map((i) => ({ echeance: i.echeance.numero, montant: Number(i.montant), capital: Number(i.capital), interet: Number(i.interet), penalite: Number(i.penalite), tva: Number(i.tva), reconstituee: i.reconstituee })) } });
+  }
+  for (const r of relances) entrees.push({ date: r.relanceAt, type: 'relance', libelle: `Relance niveau ${r.niveau} par ${r.canal}${r.automatique ? ' (automatique)' : ''}${r.resultat ? ` : ${r.resultat}` : ''}`, acteur: r.agent, details: { id: r.id, canal: r.canal, niveau: r.niveau, latitude: r.latitude, longitude: r.longitude } });
+  for (const p of promesses) {
+    entrees.push({ date: p.createdAt, type: 'promesse', libelle: `Promesse de ${Number(p.montant)} pour le ${p.datePromise.toISOString().slice(0, 10)}`, montant: Number(p.montant), acteur: p.creePar, details: { id: p.id, statut: p.statut } });
+    if (p.traiteAt) entrees.push({ date: p.traiteAt, type: 'promesse', libelle: `Promesse ${p.statut}${p.montantRecu != null ? ` (reçu ${Number(p.montantRecu)})` : ''}`, montant: p.montantRecu != null ? Number(p.montantRecu) : undefined, details: { id: p.id, statut: p.statut } });
+  }
+  for (const p of plans) {
+    entrees.push({ date: p.createdAt, type: 'plan', libelle: `Plan de régularisation proposé : ${Number(p.montantTotal)} en ${p.lignes.length} échéance(s)`, montant: Number(p.montantTotal), acteur: p.creePar, details: { id: p.id, statut: p.statut, lignes: p.lignes.map((l) => ({ numero: l.numero, date: l.dateEcheance, montant: Number(l.montant), paye: Number(l.montantPaye), statut: l.statut })) } });
+    if (p.valideAt) entrees.push({ date: p.valideAt, type: 'plan', libelle: 'Plan de régularisation validé', acteur: p.valideePar, details: { id: p.id } });
+  }
+  for (const d of dossiers) {
+    entrees.push({ date: d.ouvertAt, type: 'dossier', libelle: `Dossier ${d.reference} ouvert (${d.classe}, ${d.nbEcheancesImpayees} échéance(s))`, acteur: d.agent, details: { id: d.id } });
+    if (d.precontentieuxAt) entrees.push({ date: d.precontentieuxAt, type: 'escalade', libelle: `Passage en précontentieux${d.motifEscalade ? ` : ${d.motifEscalade}` : ''}`, details: { id: d.id } });
+    if (d.contentieuxAt) entrees.push({ date: d.contentieuxAt, type: 'escalade', libelle: `Passage en contentieux${d.motifEscalade ? ` : ${d.motifEscalade}` : ''}`, details: { id: d.id } });
+    if (d.clotureAt) entrees.push({ date: d.clotureAt, type: 'dossier', libelle: `Dossier ${d.reference} clos : ${d.statut}${d.motifCloture ? ` — ${d.motifCloture}` : ''}`, details: { id: d.id, statut: d.statut } });
+  }
+  for (const a of actes) entrees.push({ date: a.createdAt, type: 'acte', libelle: `${a.etape}${a.commentaire ? ` : ${a.commentaire}` : ''}`, acteur: a.acteur, details: { entite: a.entiteType, etape: a.etape } });
+  const vus = new Set(['REMBOURSEMENT', 'AVANCE', 'ENCAISSEMENT', 'PROMESSE', 'PROMESSE_TRAITEE']);
+  for (const l of logs) if (!vus.has(l.action)) entrees.push({ date: l.timestamp, type: 'journal', libelle: l.description ?? l.action, acteur: l.utilisateur, details: { action: l.action } });
+
+  const types = q.types ? String(q.types).split(',').filter(Boolean) : null;
+  const filtrees = (types ? entrees.filter((e) => types.includes(e.type)) : entrees).sort((a, b) => b.date.getTime() - a.date.getTime());
+  const perPage = Math.min(200, Math.max(1, Number(q.per_page) || 50));
+  const page = Math.max(1, Number(q.page) || 1);
+  return { items: filtrees.slice((page - 1) * perPage, page * perPage), meta: paginationMeta(page, perPage, filtrees.length) };
+}
+
+/** Historique d'un dossier de recouvrement (et du crédit qu'il porte). */
+export async function historique(actor: JwtPayload, id: number, q: Record<string, unknown>) {
+  const d = await dossierVisible(actor, id);
+  const freres = await prisma.dossierRecouvrement.findMany({ where: { demandeId: d.demandeId }, select: { id: true } });
+  return construireHistorique(d.demandeId, freres.map((x) => x.id), q);
+}
+
+/** Historique d'un crédit : ses encaissements et tous ses dossiers de recouvrement. */
+export async function historiqueDemande(actor: JwtPayload, demandeId: number, q: Record<string, unknown>) {
+  const visible = await prisma.demandeCredit.count({ where: { AND: [{ id: demandeId }, whereDemandes(await portee(actor))] } });
+  if (visible === 0) throw new ErreurMetier('Demande de crédit introuvable', 404);
+  const dossiers = await prisma.dossierRecouvrement.findMany({ where: { demandeId }, select: { id: true } });
+  return construireHistorique(demandeId, dossiers.map((x) => x.id), q);
 }

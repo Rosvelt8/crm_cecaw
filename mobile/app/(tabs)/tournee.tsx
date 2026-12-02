@@ -117,10 +117,14 @@ export default function TourneeScreen() {
     const proches = <T extends { lat: number; lng: number }>(liste: T[], max: number) =>
       (ref ? [...liste].sort((a, b) => distanceKm(ref, a.lat, a.lng) - distanceKm(ref, b.lat, b.lng)) : liste).slice(0, max);
     const cl: PointCarte[] = [];
+    const activites: PointCarte[] = [];
     for (const c of clients) {
+      const nom = `${c.prenom ?? ''} ${c.nom}`.trim();
       const lat = nombre(c.latitude), lng = nombre(c.longitude);
-      if (lat === null || lng === null) continue;
-      cl.push({ cle: `client:${c.id}`, type: 'client', lat, lng, titre: `${c.prenom ?? ''} ${c.nom}`.trim(), sousTitre: [c.quartier, c.adresse].filter(Boolean).join(' · ') || undefined, refId: c.id, telephone: c.telephone });
+      if (lat !== null && lng !== null) cl.push({ cle: `client:${c.id}`, type: 'client', lat, lng, titre: nom, sousTitre: [c.quartier, c.adresse].filter(Boolean).join(' · ') || undefined, refId: c.id, telephone: c.telephone });
+      // Lieu d'activité (Lot 4) : c'est souvent là qu'on rencontre le client, pas à son domicile.
+      const latA = nombre(c.latitudeActivite), lngA = nombre(c.longitudeActivite);
+      if (latA !== null && lngA !== null) activites.push({ cle: `activite:${c.id}`, type: 'activite', lat: latA, lng: lngA, titre: nom, sousTitre: c.secteurActivite ? `Activité · ${c.secteurActivite}` : 'Lieu d\'activité', refId: c.id, telephone: c.telephone });
     }
     const pr: PointCarte[] = [];
     for (const p of prospects) {
@@ -128,14 +132,14 @@ export default function TourneeScreen() {
       if (lat === null || lng === null) continue;
       pr.push({ cle: `prospect:${p.id}`, type: 'prospect', lat, lng, titre: `${p.prenom ?? ''} ${p.nom}`.trim(), sousTitre: [p.quartier, p.adresse].filter(Boolean).join(' · ') || undefined, refId: p.id, telephone: p.telephone });
     }
-    return [...visites, ...proches(cl, MAX_CLIENTS), ...proches(pr, MAX_PROSPECTS)];
+    return [...visites, ...proches(cl, MAX_CLIENTS), ...proches(activites, MAX_CLIENTS), ...proches(pr, MAX_PROSPECTS)];
   }, [tournees, clients, prospects, moi]);
 
   const nbClientsGeo = useMemo(() => clients.filter((c) => nombre(c.latitude) !== null).length, [clients]);
 
   const ouvrirFiche = (p: PointCarte) => {
     if (p.type === 'visite') router.push({ pathname: '/visite/[id]', params: { id: String(p.refId) } });
-    else if (p.type === 'client') router.push({ pathname: '/client/[id]', params: { id: String(p.refId) } });
+    else if (p.type === 'client' || p.type === 'activite') router.push({ pathname: '/client/[id]', params: { id: String(p.refId) } });
     else router.push({ pathname: '/prospect/[id]', params: { id: String(p.refId) } });
   };
   const itineraire = (p: PointCarte) => Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}`).catch(() => undefined);
@@ -164,7 +168,7 @@ export default function TourneeScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.ficheTitre} numberOfLines={1}>{selection.type === 'visite' ? `${selection.numero}. ` : ''}{selection.titre}</Text>
               <Text style={styles.sous} numberOfLines={2}>
-                {selection.type === 'visite' ? 'Visite' : selection.type === 'client' ? 'Client' : 'Prospect'}{selection.sousTitre ? ` · ${selection.sousTitre}` : ''}
+                {selection.type === 'visite' ? 'Visite' : selection.type === 'client' ? 'Client' : selection.type === 'activite' ? 'Client (activité)' : selection.type === 'impaye' ? 'Impayé' : 'Prospect'}{selection.sousTitre ? ` · ${selection.sousTitre}` : ''}
               </Text>
             </View>
             {selection.telephone ? (

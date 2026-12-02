@@ -7,6 +7,7 @@ import { success, created } from '../../lib/response';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
 import { createLog } from '../../lib/logger';
 import { ErreurMetier } from '../../lib/rbac';
+import { assertVisible, portee, whereInteractions } from '../../lib/portee';
 
 /**
  * Historique des interactions (compléments stratégiques, point 2) : mémoire chronologique des
@@ -45,6 +46,7 @@ router.get('/', can('crm:VIEW'), wrap(async (req, res) => {
   if (!q.client_id && !q.prospect_id) throw new ErreurMetier('Précisez client_id ou prospect_id.', 422);
   const { skip, take, page, perPage } = parsePagination(q);
   const where = {
+    AND: [whereInteractions(await portee(req.user!))],
     ...(q.client_id ? { clientId: parseInt(String(q.client_id), 10) } : {}),
     ...(q.prospect_id ? { prospectId: parseInt(String(q.prospect_id), 10) } : {}),
     ...(q.type ? { type: q.type as never } : {}),
@@ -58,12 +60,8 @@ router.get('/', can('crm:VIEW'), wrap(async (req, res) => {
 
 router.post('/', can('crm:CREATE', 'crm:UPDATE'), wrap(async (req, res) => {
   const b = schema.parse(req.body);
-  if (b.client_id) {
-    await prisma.client.findUniqueOrThrow({ where: { id: b.client_id }, select: { id: true } }).catch(() => { throw new ErreurMetier('Client introuvable', 404); });
-  }
-  if (b.prospect_id) {
-    await prisma.prospect.findUniqueOrThrow({ where: { id: b.prospect_id }, select: { id: true } }).catch(() => { throw new ErreurMetier('Prospect introuvable', 404); });
-  }
+  if (b.client_id) await assertVisible(req.user!, 'client', b.client_id);
+  if (b.prospect_id) await assertVisible(req.user!, 'prospect', b.prospect_id);
   const i = await prisma.interaction.create({
     data: {
       type: b.type as never, canal: (b.canal ?? null) as never, clientId: b.client_id, prospectId: b.prospect_id,

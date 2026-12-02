@@ -4,6 +4,7 @@ import * as svc from './prospects.service';
 import { success, created, noContent } from '../../lib/response';
 import { StatutProspect } from '@prisma/client';
 import prisma from '../../lib/prisma';
+import { assertVisible } from '../../lib/portee';
 
 const baseSchema = z.object({
   type_personne: z.enum(['physique', 'morale']),
@@ -39,6 +40,10 @@ const baseSchema = z.object({
   commercial_id: z.number().int().positive().optional(),
   /// Campagne à l'origine du contact (Lot 15 — attribution manuelle pour le funnel de campagne).
   campagne_id: z.number().int().positive().optional().nullable(),
+  /// Référentiels d'intelligence terrain (marché, secteur, métier) : saisis dès le prospect, repris à la conversion.
+  marche_id: z.number().int().positive().optional().nullable(),
+  secteur_id: z.number().int().positive().optional().nullable(),
+  metier_id: z.number().int().positive().optional().nullable(),
   notes: z.string().optional(),
   latitude: z.coerce.number().optional(),
   longitude: z.coerce.number().optional(),
@@ -54,7 +59,12 @@ function refineTypePersonne(data: { type_personne?: string; prenom?: string; for
 }
 
 const createSchema = baseSchema.superRefine(refineTypePersonne);
-const updateSchema = baseSchema.partial().superRefine(refineTypePersonne);
+// Le statut ne se change que par PATCH /:id/statut, qui applique les transitions et la conversion.
+const updateSchema = baseSchema.omit({ statut: true }).partial().superRefine(refineTypePersonne);
+const statutSchema = baseSchema.omit({ statut: true, produit_interet_id: true, campagne_id: true }).partial().extend({
+  statut: z.nativeEnum(StatutProspect),
+  agence_id: z.number().int().positive().optional(),
+});
 
 export const list = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -63,8 +73,12 @@ export const list = async (req: Request, res: Response, next: NextFunction) => {
   } catch (e) { return next(e); }
 };
 
+export const stats = async (req: Request, res: Response, next: NextFunction) => {
+  try { return success(res, await svc.stats(req.user!, req.query as Record<string, unknown>)); } catch (e) { return next(e); }
+};
+
 export const getOne = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.getOne(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.getOne(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const create = async (req: Request, res: Response, next: NextFunction) => {
@@ -83,8 +97,8 @@ export const update = async (req: Request, res: Response, next: NextFunction) =>
 
 export const updateStatut = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { statut } = z.object({ statut: z.nativeEnum(StatutProspect) }).parse(req.body);
-    const result = await svc.updateStatut(parseInt(req.params.id, 10), statut, req.user!);
+    const { statut, ...surcharges } = statutSchema.parse(req.body);
+    const result = await svc.updateStatut(parseInt(req.params.id, 10), statut, req.user!, surcharges as Record<string, unknown>);
     return success(res, result);
   } catch (e) { return next(e); }
 };
@@ -99,6 +113,7 @@ export const uploadPJ = async (req: Request, res: Response, next: NextFunction) 
     if (!file) return res.status(400).json({ success: false, message: 'Fichier requis' });
     const { intitule } = req.body as { intitule?: string };
     const prospectId = parseInt(req.params.id, 10);
+    await assertVisible(req.user!, 'prospect', prospectId);
     const url = `/uploads/${file.filename}`;
     const pj = await prisma.pieceJointe.create({
       data: { intitule: intitule ?? file.originalname, nomFichier: file.originalname, typeMime: file.mimetype, taille: file.size, url, prospectId },
@@ -109,7 +124,10 @@ export const uploadPJ = async (req: Request, res: Response, next: NextFunction) 
 
 export const deletePJ = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await prisma.pieceJointe.delete({ where: { id: parseInt(req.params.pj_id, 10) } });
+    const prospectId = parseInt(req.params.id, 10);
+    await assertVisible(req.user!, 'prospect', prospectId);
+    const { count } = await prisma.pieceJointe.deleteMany({ where: { id: parseInt(req.params.pj_id, 10), prospectId } });
+    if (count === 0) return res.status(404).json({ success: false, message: 'Pièce jointe introuvable' });
     return noContent(res);
   } catch (e) { return next(e); }
 };

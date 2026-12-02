@@ -14,6 +14,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import GrilleAnalyse from '@/components/credit/GrilleAnalyse';
 import ClientFinances from '@/components/credit/ClientFinances';
+import FormulaireEncaissement from '@/components/recouvrement/FormulaireEncaissement';
+import HistoriqueDossier from '@/components/recouvrement/HistoriqueDossier';
+import LocalisationsEntite from '@/components/carte/LocalisationsEntite';
+import MiniCarte from '@/components/carte/MiniCarte';
 import { creditService } from '@/services/creditService';
 import { adminService } from '@/services/adminService';
 import { msg as msgApi, telecharger, cheminFichier } from '@/lib/apiHelpers';
@@ -268,10 +272,17 @@ function GarantiesVisites({ d, recharger, can }: { d: DemandeCreditDetail; recha
         <CardContent className="space-y-3">
           {d.garanties.length === 0 && <p className="text-sm text-muted-foreground">Aucune garantie enregistrée.</p>}
           {d.garanties.map((x) => (
-            <div key={x.id} className="flex items-start justify-between gap-2 rounded-md border p-2 text-sm">
-              <div><p className="font-medium">{TYPES_GARANTIE.find((t) => t.v === x.type)?.l} — {x.description}</p>
-                <p className="text-xs text-muted-foreground">Estimée {formatCurrency(Number(x.valeurEstimee))} · retenue {formatCurrency(Number(x.valeurRetenue ?? x.valeurEstimee))}</p></div>
-              {editable && <button className="text-destructive" onClick={() => run(() => creditService.supprimerGarantie(d.id, x.id), 'Garantie supprimée')}><Trash2 className="h-4 w-4" /></button>}
+            <div key={x.id} className="rounded-md border p-2 text-sm space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div><p className="font-medium">{TYPES_GARANTIE.find((t) => t.v === x.type)?.l} — {x.description}</p>
+                  <p className="text-xs text-muted-foreground">Estimée {formatCurrency(Number(x.valeurEstimee))} · retenue {formatCurrency(Number(x.valeurRetenue ?? x.valeurEstimee))}</p></div>
+                {editable && <button className="text-destructive" onClick={() => run(() => creditService.supprimerGarantie(d.id, x.id), 'Garantie supprimée')}><Trash2 className="h-4 w-4" /></button>}
+              </div>
+              {/* Localisation(s) de la garantie : un bien immobilier, un matériel, un local… peuvent être situés sur la carte. */}
+              <details className="text-xs">
+                <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Localisation de la garantie</summary>
+                <div className="pt-2"><LocalisationsEntite rattachement={{ garantie_id: x.id }} types={['garantie']} editable={can('credit:UPDATE')} hauteur={200} /></div>
+              </details>
             </div>
           ))}
           {d.garanties.length > 0 && <p className="text-sm">Couverture : <strong>{montant > 0 ? Math.round((totalRetenu / montant) * 100) : 0} %</strong> du montant</p>}
@@ -306,6 +317,13 @@ function GarantiesVisites({ d, recharger, can }: { d: DemandeCreditDetail; recha
                 onClick={() => run(async () => { await creditService.ajouterGarant(d.id, { nom: gt.nom, telephone: gt.telephone, lien_parente: gt.lien || undefined }); setGt({ nom: '', telephone: '', lien: '' }); }, 'Garant ajouté')}>Ajouter le garant</Button>
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      <Card className="lg:col-span-2">
+        <CardHeader><CardTitle className="text-base">Sur la carte</CardTitle></CardHeader>
+        <CardContent>
+          <MiniCarte filtres={{ types: ['clients', 'garanties', 'visites', 'impayes', 'photos'], client_id: (d.client as { id: number }).id }} hauteur={260} titre="Client, garanties, visites terrain, impayés et photos géolocalisées" />
         </CardContent>
       </Card>
 
@@ -351,8 +369,6 @@ const STATUT_ECHEANCE: Record<string, { l: string; v: 'success' | 'warning' | 'd
 };
 
 function Echeancier({ d, occupe, agir, can }: { d: DemandeCreditDetail; occupe: boolean; agir: Agir; can: Can }) {
-  const [montant, setMontant] = useState(0);
-  const [mode, setMode] = useState<ModeReglement>('especes');
   const [av, setAv] = useState({ type: 'reechelonnement' as 'restructuration' | 'reechelonnement' | 'refinancement', motif: '', duree: 12, taux: '' });
 
   if (d.echeances.length === 0) return <p className="text-sm text-muted-foreground py-8 text-center">L'échéancier est généré au décaissement du crédit.</p>;
@@ -390,17 +406,18 @@ function Echeancier({ d, occupe, agir, can }: { d: DemandeCreditDetail; occupe: 
       </CardContent></Card>
 
       {encours && can('credit:EXECUTE') && (
-        <Card>
-          <CardHeader><CardTitle className="text-base">Enregistrer un remboursement</CardTitle></CardHeader>
-          <CardContent className="flex flex-wrap items-end gap-3">
-            <div className="space-y-1.5"><Label>Montant</Label><Input type="number" min={0} className="w-44" value={montant || ''} onChange={(e) => setMontant(Number(e.target.value))} /></div>
-            <div className="space-y-1.5"><Label>Mode</Label>
-              <select className="h-10 rounded-lg border bg-background px-3 text-sm" value={mode} onChange={(e) => setMode(e.target.value as ModeReglement)}><option value="especes">Espèces</option><option value="virement">Virement</option><option value="cheque">Chèque</option></select></div>
-            <Button variant="brand" disabled={occupe || montant <= 0} onClick={() => agir(async () => { await creditService.rembourser(d.id, { montant, mode }); setMontant(0); }, 'Remboursement enregistré')}>Enregistrer</Button>
-            <p className="text-xs text-muted-foreground">Imputé sur les échéances les plus anciennes.</p>
-          </CardContent>
-        </Card>
+        <FormulaireEncaissement
+          titre="Enregistrer un paiement"
+          simuler={(c) => creditService.simulerRemboursement(d.id, c)}
+          encaisser={(c) => creditService.rembourser(d.id, c)}
+          apresSucces={() => agir(async () => undefined, 'Échéancier mis à jour')}
+        />
       )}
+
+      <Card>
+        <CardHeader><CardTitle className="text-base">Historique des paiements et du recouvrement</CardTitle></CardHeader>
+        <CardContent><HistoriqueDossier charger={(q) => creditService.historique(d.id, q)} /></CardContent>
+      </Card>
 
       {encours && can('credit:APPROVE') && (
         <Card>

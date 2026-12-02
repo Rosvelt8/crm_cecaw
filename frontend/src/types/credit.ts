@@ -3,7 +3,11 @@ export type StatutDemandeCredit =
   | 'analyse_terminee' | 'comite_en_attente' | 'approuvee' | 'rejetee'
   | 'contrat_edite' | 'decaissee' | 'cloturee' | 'annulee';
 
-export type Periodicite = 'mensuel' | 'bimensuel' | 'trimestriel' | 'semestriel';
+export type Periodicite = 'quotidienne' | 'hebdomadaire' | 'mensuel' | 'bimensuel' | 'trimestriel' | 'semestriel';
+export const PERIODICITES: { v: Periodicite; l: string }[] = [
+  { v: 'quotidienne', l: 'Quotidienne' }, { v: 'hebdomadaire', l: 'Hebdomadaire' }, { v: 'mensuel', l: 'Mensuelle' },
+  { v: 'bimensuel', l: 'Bimestrielle' }, { v: 'trimestriel', l: 'Trimestrielle' }, { v: 'semestriel', l: 'Semestrielle' },
+];
 export type TypeCredit = 'individuel' | 'solidaire' | 'pme' | 'agricole';
 export type HypotheseRetenue = 'haute' | 'basse' | 'moyenne';
 export type TypeGarantie = 'salaire' | 'immobilier' | 'materiel' | 'nantissement' | 'depot_garantie' | 'tiers_garant' | 'autre';

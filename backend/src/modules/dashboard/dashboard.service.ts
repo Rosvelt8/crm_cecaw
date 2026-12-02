@@ -1,10 +1,13 @@
 import prisma from '../../lib/prisma';
 import { JwtPayload } from '../../middleware/auth';
 import { getTransactionsParMois, getProspectsParStatut } from '../stats/stats.service';
+import { portee, whereClients, whereProspects } from '../../lib/portee';
 
 export async function getDashboard(actor: JwtPayload) {
-  const agenceFilter = actor.role !== 'admin' && actor.agenceId ? { agenceId: actor.agenceId } : {};
-  const clientFilter = agenceFilter;
+  // Le tableau de bord reflète le périmètre de l'acteur : son portefeuille, son équipe, son agence ou le réseau.
+  const p = await portee(actor);
+  const clientFilter = whereClients(p);
+  const prospectFilter = whereProspects(p);
 
   const [
     clientsActifs,
@@ -18,8 +21,8 @@ export async function getDashboard(actor: JwtPayload) {
   ] = await Promise.all([
     prisma.client.count({ where: { ...clientFilter, statut: 'actif' } }),
     prisma.client.count({ where: clientFilter }),
-    prisma.prospect.count({ where: { statut: { notIn: ['converti', 'perdu'] } } }),
-    prisma.prospect.count({ where: { statut: 'converti' } }),
+    prisma.prospect.count({ where: { ...prospectFilter, statut: { notIn: ['converti', 'perdu'] } } }),
+    prisma.prospect.count({ where: { ...prospectFilter, statut: 'converti' } }),
     prisma.compteClient.aggregate({
       _sum: { solde: true },
       _count: { id: true },

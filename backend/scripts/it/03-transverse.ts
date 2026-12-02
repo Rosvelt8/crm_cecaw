@@ -5,6 +5,8 @@ import { api, arreter, attendre, demarrer, MDP, titre, utilisateur, verifier } f
 import { codeTotp } from '../../src/lib/totp';
 import { dechiffrer } from '../../src/lib/crypto';
 import { mettreEnFileSms, traiterFileSms } from '../../src/lib/sms';
+import { envoyerEmailClient } from '../../src/lib/mailer';
+import { definirParametre, reinitialiserParametre } from '../../src/lib/parametres';
 import { emettre } from '../../src/lib/notifier';
 import { executerTache } from '../../src/lib/planificateur';
 import { recalculerObjectifs } from '../../src/modules/objectifs/objectifs.calcul';
@@ -105,6 +107,20 @@ function faux(statut = 200) {
   const jr = await api(r15.token, 'GET', '/integration/journal-echanges?systeme=sms');
   verifier(jr.corps.data.length >= 2 && !JSON.stringify(jr.corps.data).includes('cle-secrete-test'), "journal des échanges : trace sans secret");
   gw.fermer(); delete process.env.SMS_API_URL;
+
+  titre('Mode simulation sans passerelle (démonstration, recette)');
+  await definirParametre('communication.sms_simulation', true, admin.id);
+  await mettreEnFileSms({ telephone: '677000000', message: 'Message simulé' });
+  const rs3 = await traiterFileSms();
+  const simule = await prisma.messageSms.findFirstOrThrow({ where: { telephone: '+237677000000' } });
+  verifier(rs3.simules === 1 && simule.statut === 'envoye' && simule.erreur === 'SIMULE' && simule.envoyeAt !== null, 'sans SMS_API_URL, le SMS est marqué envoyé (simulé) et non en échec');
+  verifier((await prisma.journalEchange.count({ where: { systeme: 'sms', reference: `sms:${simule.id}` } })) === 1, 'la simulation est tracée dans le journal des échanges');
+  await reinitialiserParametre('communication.sms_simulation');
+  await mettreEnFileSms({ telephone: '677000001', message: 'Sans simulation' });
+  await traiterFileSms();
+  verifier((await prisma.messageSms.findFirstOrThrow({ where: { telephone: '+237677000001' } })).statut === 'echec', 'simulation désactivée : retour au comportement normal (échec explicite)');
+  const em = await envoyerEmailClient({ to: 'client.test@cecaw.cm', sujet: 'Test courriel', texte: 'Bonjour,\n\nceci est un test.' });
+  verifier(em.ok && em.simule && (await prisma.journalEchange.count({ where: { systeme: 'email', reference: 'client.test@cecaw.cm' } })) === 1, 'sans SMTP, le courriel est simulé et tracé dans le journal (plus de silence)');
 
   titre('Webhooks signés');
   const wh = await faux(200);

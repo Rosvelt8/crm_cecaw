@@ -1,0 +1,5 @@
+"idCoreBanking";"code";"nom";"type";"tauxRemunerationEpargne";"tauxInteretCredit";"tauxCommission";"montantMin";"montantMax";"fraisDossier";"dateEffet";"dateFin"
+AB-PROD-PCO-01;PCO-01;COLLECTE ORDINAIRE;epargne;0.00000000;;0.00000000;;;;"2024-01-01 11:27:45";
+AB-PROD-PCO-02;PCO-02;COLLECTE PROJET;epargne;0.04000000;;0.00000000;;;;"2024-01-01 11:27:45";
+AB-PROD-PCO-03;PCO-03;COLLECTE PROJET MOTO;epargne;0.00000000;;0.00000000;;;;"2025-06-23 10:58:08";
+AB-PROD-PCR-01;PCR-01;PRET COLLECTE;credit;;0.54000000;0.66000000;;;;"2024-09-24 10:04:34";

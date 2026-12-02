@@ -28,7 +28,10 @@ import {
   flushTerrain,
   queuedPositionCount,
   queuedTransactionCount,
+  transactionsRefusees,
+  viderTransactionsRefusees,
 } from '../src/lib/queue';
+import type { QueuedTransactionRefusee } from '../src/types';
 import { isWithinWorkingHours, workingHoursLabel } from '../src/lib/workingHours';
 import { formatDateTime, initials } from '../src/lib/format';
 import { LOCK_DELAY_CHOICES } from '../src/config';
@@ -64,6 +67,7 @@ export default function ParametresScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [positions, setPositions] = useState(0);
   const [transactions, setTransactions] = useState(0);
+  const [refusees, setRefusees] = useState<QueuedTransactionRefusee[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [sante, setSante] = useState<SanteSuivi | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -71,14 +75,16 @@ export default function ParametresScreen() {
   const [confirmSignOut, setConfirmSignOut] = useState(false);
 
   const refresh = useCallback(async () => {
-    const [running, p, t] = await Promise.all([
+    const [running, p, t, r] = await Promise.all([
       isTrackingRunning(),
       queuedPositionCount(),
       queuedTransactionCount(),
+      transactionsRefusees(),
     ]);
     setTracking(running);
     setPositions(p);
     setTransactions(t);
+    setRefusees(r);
     setSante(await lireSante(running));
   }, []);
 
@@ -150,10 +156,13 @@ export default function ParametresScreen() {
     const tr = await flushTerrain();
     await refresh();
     setSyncing(false);
+    const refus = t.refusees + tr.refusees;
     setInfo(
-      p + t + tr.envoyees === 0
+      p + t.envoyees + tr.envoyees + refus === 0
         ? 'Rien à transmettre.'
-        : `${p} position(s), ${t} opération(s) et ${tr.envoyees} saisie(s) de tournée transmises.`,
+        : `${p} position(s), ${t.envoyees} opération(s) et ${tr.envoyees} saisie(s) de tournée transmises.${
+            refus > 0 ? ` ${refus} refusée(s) par le serveur : voir ci-dessous.` : ''
+          }`,
     );
   };
 
@@ -336,6 +345,33 @@ export default function ParametresScreen() {
             ? 'Tout est transmis. Rien ne reste stocké sur le téléphone.'
             : 'Conservé hors ligne, sera transmis dès le retour du réseau.'}
         </Text>
+        {refusees.length > 0 ? (
+          <View style={styles.alerte}>
+            <Feather name="alert-triangle" size={16} color={colors.warningDark} />
+            <View style={{ flex: 1, gap: 4 }}>
+              <Text style={styles.alerteTitre}>
+                {refusees.length} opération{refusees.length > 1 ? 's' : ''} refusée{refusees.length > 1 ? 's' : ''} par le serveur
+              </Text>
+              {refusees.map((r) => (
+                <Text key={r.uid ?? r.at} style={styles.alerteTexte}>
+                  {r.type === 'credit' ? 'Dépôt' : 'Retrait'} de {r.montant} ({formatDateTime(r.at)}) : {r.message}
+                </Text>
+              ))}
+              <Text style={styles.alerteTexte}>
+                Ces opérations ne seront pas rejouées. Vérifiez avec le client ou le superviseur, puis
+                ressaisissez-les si nécessaire.
+              </Text>
+              <Button
+                title="J'ai pris note, effacer"
+                variant="outline"
+                onPress={async () => {
+                  await viderTransactionsRefusees();
+                  await refresh();
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
         <Button
           title="Synchroniser maintenant"
           variant={enAttente > 0 ? 'primary' : 'outline'}

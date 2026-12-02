@@ -2,11 +2,13 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import * as svc from './credit.service';
 import * as analyse from './analyse.service';
+import * as recouvrement from '../recouvrement/recouvrement.service';
 import { success, created, noContent } from '../../lib/response';
+import { PERIODICITES } from '../../lib/finance/amortissement';
 
 const id = (req: Request) => parseInt(req.params.id, 10);
 const montant = z.coerce.number().nonnegative();
-const periodicite = z.enum(['mensuel', 'bimensuel', 'trimestriel', 'semestriel']);
+const periodicite = z.enum(PERIODICITES);
 
 const simulationSchema = z.object({
   produit_id: z.coerce.number().int().positive(),
@@ -114,6 +116,13 @@ const remboursementSchema = z.object({
   echeance_id: z.coerce.number().int().positive().optional(),
   reference: z.string().optional(),
   date_paiement: z.string().optional(),
+  /// Identifiant choisi par le client (UUID) : un renvoi du même paiement ne crée pas de doublon.
+  client_uid: z.string().uuid().optional(),
+  /// `echeance` règle l'échu et l'échéance courante ; `avance` prépaie les échéances à venir.
+  type: z.enum(['echeance', 'avance']).optional(),
+  imputer_surplus_en_avance: z.boolean().optional(),
+  latitude: z.coerce.number().min(-90).max(90).optional(),
+  longitude: z.coerce.number().min(-180).max(180).optional(),
 });
 
 const avenantSchema = z.object({
@@ -162,5 +171,14 @@ export const editerContrat = wrap(async (req, res) => created(res, await svc.edi
 export const signerContrat = wrap(async (req, res) => success(res, await svc.signerContrat(req.user!, id(req))));
 export const decaisser = wrap(async (req, res) => success(res, await svc.decaisser(req.user!, id(req), decaissementSchema.parse(req.body))));
 export const listerEcheances = wrap(async (req, res) => success(res, await svc.listerEcheances(req.user!, id(req))));
-export const enregistrerRemboursement = wrap(async (req, res) => created(res, await svc.enregistrerRemboursement(req.user!, id(req), remboursementSchema.parse(req.body))));
+/** `?simuler=true` renvoie l'aperçu d'imputation sans rien enregistrer. */
+export const enregistrerRemboursement = wrap(async (req, res) => {
+  const corps = remboursementSchema.parse(req.body);
+  if (req.query.simuler === 'true') return success(res, await svc.simulerRemboursement(req.user!, id(req), corps));
+  return created(res, await svc.enregistrerRemboursement(req.user!, id(req), corps));
+});
+export const historique = wrap(async (req, res) => {
+  const { items, meta } = await recouvrement.historiqueDemande(req.user!, id(req), req.query as Record<string, unknown>);
+  return success(res, items, 200, meta);
+});
 export const creerAvenant = wrap(async (req, res) => created(res, await svc.creerAvenant(req.user!, id(req), avenantSchema.parse(req.body))));

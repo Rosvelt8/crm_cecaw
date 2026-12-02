@@ -7,6 +7,10 @@ import { getResponsableEquipeIds } from '../../lib/teamScope';
 import { StatutClient, TypeObjectifClient, StatutObjectifClient } from '@prisma/client';
 import { recalculerScoresClients } from '../../lib/segmentation';
 import { ErreurMetier } from '../../lib/rbac';
+import { Prisma } from '@prisma/client';
+import { assertVisible, portee, whereClients } from '../../lib/portee';
+import { normaliserTelephone } from '../../lib/sms';
+import { controlerAvantCreation } from './doublons.service';
 
 const include = {
   agence: { select: { id: true, nom: true } },
@@ -15,23 +19,17 @@ const include = {
 } as const;
 
 /** Périmètre de clients visible par l'acteur (réutilisé par les forfaits, Lot 15). */
-export async function agenceFilter(actor: JwtPayload) {
-  if (actor.role === 'admin') return {};
-  if (actor.role === 'agent') return { commercialId: actor.sub };
-  if (actor.role === 'backoffice') {
-    const equipeIds = await getResponsableEquipeIds(actor.sub);
-    if (equipeIds.length === 0) return { id: -1 };
-    return { commercial: { equipeId: { in: equipeIds } } };
-  }
-  return { agenceId: actor.agenceId };
+export async function agenceFilter(actor: JwtPayload): Promise<Prisma.ClientWhereInput> {
+  return whereClients(await portee(actor));
 }
 
 export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   const { skip, take, page, perPage } = parsePagination(query);
-  const where: Record<string, unknown> = { ...(await agenceFilter(actor)) };
+  const p = await portee(actor);
+  const where: Record<string, unknown> = { ...whereClients(p) };
 
   if (query.statut) where.statut = query.statut;
-  if (query.agence_id && actor.role === 'admin') where.agenceId = parseInt(query.agence_id as string, 10);
+  if (query.agence_id && p.niveau === 'global') where.agenceId = parseInt(query.agence_id as string, 10);
   if (query.commercial_id) where.commercialId = parseInt(query.commercial_id as string, 10);
   if (query.search) {
     where.OR = [
@@ -43,13 +41,14 @@ export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   }
 
   const [items, total] = await Promise.all([
-    prisma.client.findMany({ where, include, skip, take, orderBy: { createdAt: 'desc' } }),
+    prisma.client.findMany({ where, include, skip, take, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
     prisma.client.count({ where }),
   ]);
   return { items: items.map((c) => ({ ...c, nb_comptes: c._count.comptes })), meta: paginationMeta(page, perPage, total) };
 }
 
-export async function getOne(id: number) {
+export async function getOne(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'client', id);
   return prisma.client.findUniqueOrThrow({
     where: { id },
     include: {
@@ -71,7 +70,8 @@ export async function getOne(id: number) {
  * Synthèse 360° (compléments stratégiques, points 11-12) : assemble sur la fiche client des
  * données qui existent déjà dans les modules crédit et recouvrement, sans les dupliquer.
  */
-export async function synthese(id: number) {
+export async function synthese(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'client', id);
   const [credits, dossiersRecouvrement] = await Promise.all([
     prisma.demandeCredit.findMany({
       where: { clientId: id },
@@ -115,6 +115,15 @@ export async function synthese(id: number) {
 }
 
 export async function create(data: Record<string, unknown>, actor: JwtPayload) {
+  if (data.prospect_id) {
+    const deja = await prisma.client.findFirst({ where: { prospectId: Number(data.prospect_id) }, select: { id: true } });
+    if (deja) throw new ErreurMetier(`Ce prospect a déjà été converti (client n°${deja.id}).`, 409);
+  }
+  // Même téléphone, pièce ou NUI qu'un client existant : refus, il faut fusionner d'abord (décision CECAW).
+  const candidats = await controlerAvantCreation({
+    nom: data.nom as string, prenom: data.prenom as string | undefined, telephone: data.telephone as string,
+    numeroCni: data.numero_cni as string | undefined, nui: data.nui as string | undefined, dateNaissance: (data.date_naissance as string) || null,
+  });
   const c = await prisma.client.create({
     data: {
       typePersonne: (data.type_personne as never) ?? 'physique',
@@ -130,6 +139,7 @@ export async function create(data: Record<string, unknown>, actor: JwtPayload) {
       rccm: data.rccm as string | undefined,
       capitalSocial: data.capital_social as string | undefined,
       telephone: data.telephone as string,
+      telephoneNormalise: normaliserTelephone(data.telephone as string),
       telephoneSecondaire: data.telephone_secondaire as string | undefined,
       email: (data.email as string) ?? '',
       adresse: (data.adresse as string) ?? '',
@@ -162,10 +172,12 @@ export async function create(data: Record<string, unknown>, actor: JwtPayload) {
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'marketing', action: 'CREATE_CLIENT', entiteType: 'client', entiteId: c.id, description: `Création du client ${c.prenom} ${c.nom}`, impact: '+1 client' });
   // Contrôle de sanctions OFAC en arrière-plan : ne retarde ni ne fait jamais échouer la création. Import différé (cycle de modules).
   void import('../screening/ofacScreening.service').then((m) => m.lancerAutomatique({ client_id: c.id }));
-  return c;
+  // Les ressemblances (nom proche, même date de naissance) ne bloquent pas : elles sont signalées à l'appelant.
+  return { ...c, doublons_potentiels: candidats };
 }
 
 export async function update(id: number, data: Record<string, unknown>, actor: JwtPayload) {
+  await assertVisible(actor, 'client', id);
   const c = await prisma.client.update({
     where: { id },
     data: {
@@ -182,7 +194,7 @@ export async function update(id: number, data: Record<string, unknown>, actor: J
       ...(data.sigle !== undefined && { sigle: data.sigle as string }),
       ...(data.rccm !== undefined && { rccm: data.rccm as string }),
       ...(data.capital_social !== undefined && { capitalSocial: data.capital_social as string }),
-      ...(data.telephone !== undefined && { telephone: data.telephone as string }),
+      ...(data.telephone !== undefined && { telephone: data.telephone as string, telephoneNormalise: normaliserTelephone(data.telephone as string) }),
       ...(data.telephone_secondaire !== undefined && { telephoneSecondaire: data.telephone_secondaire as string }),
       ...(data.email !== undefined && { email: data.email as string }),
       ...(data.adresse !== undefined && { adresse: data.adresse as string }),
@@ -216,12 +228,14 @@ export async function update(id: number, data: Record<string, unknown>, actor: J
 }
 
 export async function updateStatut(id: number, statut: StatutClient, actor: JwtPayload) {
+  await assertVisible(actor, 'client', id);
   const c = await prisma.client.update({ where: { id }, data: { statut }, include });
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'marketing', action: 'UPDATE_CLIENT', entiteType: 'client', entiteId: id, description: `Statut client ${c.prenom} ${c.nom} → ${statut}` });
   return c;
 }
 
 export async function remove(id: number, actor: JwtPayload) {
+  await assertVisible(actor, 'client', id);
   const c = await prisma.client.findUniqueOrThrow({
     where: { id },
     include: { comptes: { where: { statut: 'actif' }, select: { id: true } } },
@@ -258,7 +272,8 @@ export async function recalculerScores(actor: JwtPayload) {
 }
 
 /** Matrice client × produit d'un client (Lot 15) : opportunités de cross-sell/up-sell, triées par score. */
-export async function getAppetences(clientId: number) {
+export async function getAppetences(clientId: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'client', clientId);
   const client = await prisma.client.findUnique({ where: { id: clientId }, select: { id: true } });
   if (!client) throw new ErreurMetier('Client introuvable', 404);
   return prisma.appetenceProduit.findMany({
@@ -275,11 +290,13 @@ export async function recalculerAppetences(actor: JwtPayload) {
   return r;
 }
 
-export async function listObjectifsClient(clientId: number) {
+export async function listObjectifsClient(clientId: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'client', clientId);
   return prisma.objectifClient.findMany({ where: { clientId }, orderBy: { createdAt: 'desc' }, include: { compte: { select: { id: true, numero: true } } } });
 }
 
 export async function creerObjectifClient(clientId: number, data: { type: TypeObjectifClient; titre: string; montant_cible?: number | null; date_cible?: string | null; compte_id?: number | null }, actor: JwtPayload) {
+  await assertVisible(actor, 'client', clientId);
   const o = await prisma.objectifClient.create({
     data: {
       clientId, type: data.type, titre: data.titre, montantCible: data.montant_cible ?? null,
@@ -291,6 +308,9 @@ export async function creerObjectifClient(clientId: number, data: { type: TypeOb
 }
 
 export async function updateObjectifClient(id: number, data: { titre?: string; montant_cible?: number | null; date_cible?: string | null; statut?: StatutObjectifClient }, actor: JwtPayload) {
+  const objectif = await prisma.objectifClient.findUnique({ where: { id }, select: { clientId: true } });
+  if (!objectif) throw new ErreurMetier('Objectif introuvable', 404);
+  await assertVisible(actor, 'client', objectif.clientId);
   const o = await prisma.objectifClient.update({
     where: { id },
     data: {
@@ -302,4 +322,16 @@ export async function updateObjectifClient(id: number, data: { titre?: string; m
   });
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, module: 'marketing', action: 'UPDATE_OBJECTIF_CLIENT', entiteType: 'objectif_client', entiteId: o.id, description: `Modification de l'objectif « ${o.titre} »` });
   return o;
+}
+
+/** Compteurs par statut dans le périmètre (mêmes filtres d'agence que la liste) : alimente les indicateurs de la liste sans tout charger. */
+export async function stats(actor: JwtPayload, query: Record<string, unknown>) {
+  const p = await portee(actor);
+  const where: Record<string, unknown> = { ...whereClients(p) };
+  if (query.agence_id && p.niveau === 'global') where.agenceId = parseInt(query.agence_id as string, 10);
+  if (query.commercial_id) where.commercialId = parseInt(query.commercial_id as string, 10);
+  if (query.zone_id) where.zoneId = parseInt(query.zone_id as string, 10);
+  const lignes = await prisma.client.groupBy({ by: ['statut'], where: where as never, _count: { _all: true } });
+  const par_statut = Object.fromEntries(lignes.map((l) => [l.statut, l._count._all]));
+  return { total: lignes.reduce((s, l) => s + l._count._all, 0), par_statut };
 }

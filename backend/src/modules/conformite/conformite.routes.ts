@@ -9,6 +9,7 @@ import { ErreurMetier } from '../../lib/rbac';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
 import { analyserAnomalies, rechercherSurveillance } from '../../lib/conformite';
 import { synchroniserLocaleEtSurveiller } from '../screening/sanctionsTaches';
+import { portee, whereAlertes } from '../../lib/portee';
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) =>
   async (req: Request, res: Response, next: NextFunction) => { try { await fn(req, res); } catch (e) { next(e); } };
@@ -20,18 +21,19 @@ const router = Router();
 router.use(authenticate);
 
 // ── Alertes d'anomalies ─────────────────────────────────────────────────────
-router.get('/resume', can('conformite:VIEW'), wrap(async (_req, res) => {
+router.get('/resume', can('conformite:VIEW'), wrap(async (req, res) => {
+  const perimetre = whereAlertes(await portee(req.user!));
   const [parNiveau, parStatut, ouvertesCritiques] = await Promise.all([
-    prisma.alerteConformite.groupBy({ by: ['niveau'], where: { statut: { in: ['ouverte', 'en_cours'] } }, _count: true }),
-    prisma.alerteConformite.groupBy({ by: ['statut'], _count: true }),
-    prisma.alerteConformite.count({ where: { niveau: 'critique', statut: { in: ['ouverte', 'en_cours'] } } }),
+    prisma.alerteConformite.groupBy({ by: ['niveau'], where: { ...perimetre, statut: { in: ['ouverte', 'en_cours'] } }, _count: true }),
+    prisma.alerteConformite.groupBy({ by: ['statut'], where: perimetre, _count: true }),
+    prisma.alerteConformite.count({ where: { ...perimetre, niveau: 'critique', statut: { in: ['ouverte', 'en_cours'] } } }),
   ]);
   return success(res, { par_niveau: Object.fromEntries(parNiveau.map((r) => [r.niveau, r._count])), par_statut: Object.fromEntries(parStatut.map((r) => [r.statut, r._count])), critiques_ouvertes: ouvertesCritiques });
 }));
 
 router.get('/alertes', can('conformite:VIEW'), wrap(async (req, res) => {
   const { skip, take, page, perPage } = parsePagination(req.query as Record<string, unknown>);
-  const where = { ...(req.query.statut ? { statut: req.query.statut as never } : { statut: { in: ['ouverte', 'en_cours'] as never[] } }), ...(req.query.niveau ? { niveau: req.query.niveau as never } : {}), ...(req.query.code ? { code: String(req.query.code) } : {}) };
+  const where = { ...whereAlertes(await portee(req.user!)), ...(req.query.statut ? { statut: req.query.statut as never } : { statut: { in: ['ouverte', 'en_cours'] as never[] } }), ...(req.query.niveau ? { niveau: req.query.niveau as never } : {}), ...(req.query.code ? { code: String(req.query.code) } : {}) };
   const [items, total] = await Promise.all([
     prisma.alerteConformite.findMany({ where, orderBy: [{ createdAt: 'desc' }], skip, take, include: { agence: { select: { id: true, nom: true } }, traitePar: { select: { prenom: true, nom: true } } } }),
     prisma.alerteConformite.count({ where }),

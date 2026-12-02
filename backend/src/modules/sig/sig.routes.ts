@@ -11,6 +11,8 @@ import { arrondi } from '../../lib/finance/grilleAnalyse';
 import { parametreNombre } from '../../lib/parametres';
 import { Point, coordonneesValides, distanceKm, kMoyennes, polygoneGeoJSON, centroide, surfaceGeoJSONKm2 } from '../../lib/geo';
 import { viderCacheZones } from '../../lib/montants';
+import { TYPES_POINTS, TypePoint, agenceAutorisee, points } from './points.service';
+import { enLigne, seuilActifMin } from '../agents/agents.service';
 
 /**
  * SIG et territoire : couches cartographiques (GeoJSON), analyse de la couverture, densité,
@@ -21,15 +23,6 @@ const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) =>
   async (req: Request, res: Response, next: NextFunction) => { try { await fn(req, res); } catch (e) { next(e); } };
 
 const MAX_PAR_COUCHE = 2000;
-
-/** Agence à laquelle l'acteur est limité ; undefined = tout le réseau. */
-async function agenceAutorisee(actor: JwtPayload, demandee?: number): Promise<number | undefined> {
-  const roles = await rolesEffectifs(actor.sub, actor.role);
-  if (roles.has('R03') || roles.has('R13') || roles.has('R15')) return demandee;
-  if (!actor.agenceId) throw new ErreurMetier("Aucune agence n'est associée à votre profil.", 403);
-  if (demandee && demandee !== actor.agenceId) throw new ErreurMetier('Agence hors de votre périmètre.', 403);
-  return actor.agenceId;
-}
 
 const point = (lat: unknown, lng: unknown): Point | null => {
   if (lat == null || lng == null) return null;
@@ -96,8 +89,8 @@ async function couche(nomCouche: (typeof COUCHES)[number], agenceId: number | un
     }
     case 'agents': {
       const l = await prisma.agent.findMany({ where: { ...coordonnees, ...(agenceId ? { utilisateur: { agenceId } } : {}) }, select: { id: true, matricule: true, type: true, latitude: true, longitude: true, dernierePositionAt: true, utilisateur: { select: { prenom: true, nom: true } } } });
-      const seuil = Date.now() - 2 * 3600_000;
-      return collection(l.map((a) => { const p = point(a.latitude, a.longitude); return p ? feature(p, { id: a.id, nom: nom(a.utilisateur), matricule: a.matricule, type: a.type, en_activite: (a.dernierePositionAt?.getTime() ?? 0) > seuil, derniere_position: a.dernierePositionAt }) : null; }).filter(Boolean));
+      const seuil = await seuilActifMin();
+      return collection(l.map((a) => { const p = point(a.latitude, a.longitude); return p ? feature(p, { id: a.id, nom: nom(a.utilisateur), matricule: a.matricule, type: a.type, en_activite: enLigne(a.dernierePositionAt, seuil), derniere_position: a.dernierePositionAt }) : null; }).filter(Boolean));
     }
     case 'zones': {
       const l = await prisma.zone.findMany({ where: { actif: true, geometrie: { not: Prisma.DbNull }, ...parAgence }, select: { id: true, nom: true, type: true, geometrie: true } });
@@ -205,6 +198,32 @@ export async function analyserMarches(agenceId?: number): Promise<LigneMarche[]>
 
 const router = Router();
 router.use(authenticate);
+
+/**
+ * Points unifiés (Lot 4) : une seule collection GeoJSON filtrable par agence, zone, agent,
+ * utilisateur, client, recherche, statut, KYC, retard, activité et période. `meta` porte le seuil
+ * « actif », le nombre de points par type et les types tronqués.
+ */
+const pointsSchema = z.object({
+  types: z.string().default('agences,clients,agents').transform((s) => s.split(',').map((c) => c.trim()).filter((c): c is TypePoint => (TYPES_POINTS as readonly string[]).includes(c))),
+  agence_id: z.coerce.number().int().positive().optional(),
+  zone_id: z.coerce.number().int().positive().optional(),
+  agent_id: z.coerce.number().int().positive().optional(),
+  utilisateur_id: z.coerce.number().int().positive().optional(),
+  client_id: z.coerce.number().int().positive().optional(),
+  search: z.string().trim().min(1).max(100).optional(),
+  statut: z.string().trim().min(1).max(40).optional(),
+  kyc: z.enum(['valide', 'en_cours', 'rejete', 'absent']).optional(),
+  retard_min: z.coerce.number().int().nonnegative().optional(),
+  actif: z.enum(['true', 'false']).transform((v) => v === 'true').optional(),
+  date_debut: z.coerce.date().optional(),
+  date_fin: z.coerce.date().optional(),
+});
+router.get('/points', can('sig:VIEW'), wrap(async (req, res) => {
+  const f = pointsSchema.parse(req.query);
+  const { collection: c, meta } = await points(req.user!, f);
+  return success(res, c, 200, meta);
+}));
 
 router.get('/couches', can('sig:VIEW'), wrap(async (req, res) => {
   const agenceId = await agenceAutorisee(req.user!, req.query.agence_id ? parseInt(String(req.query.agence_id), 10) : undefined);

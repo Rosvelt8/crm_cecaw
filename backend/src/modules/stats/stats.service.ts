@@ -1,7 +1,9 @@
 import prisma from '../../lib/prisma';
+import { Prisma } from '@prisma/client';
 import { JwtPayload } from '../../middleware/auth';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
 import { getResponsableEquipeIds } from '../../lib/teamScope';
+import { portee, whereAgents, whereEquipes } from '../../lib/portee';
 
 function periodFilter(periode?: string): { gte?: Date } {
   const now = new Date();
@@ -17,15 +19,15 @@ function periodFilter(periode?: string): { gte?: Date } {
   return { gte: map[periode]() };
 }
 
-/** Returns the agence id to scope by, or undefined for "no restriction" (admin, no filter). */
-function actorAgenceId(actor: JwtPayload, agenceIdQ?: string): number | undefined {
-  if (actor.role === 'admin' && agenceIdQ) return parseInt(agenceIdQ, 10);
-  if (actor.role !== 'admin' && actor.agenceId) return actor.agenceId;
-  return undefined;
+/** Agence de restriction : celle demandée pour une portée globale, sinon celle de l'acteur ; undefined = tout le réseau. */
+async function actorAgenceId(actor: JwtPayload, agenceIdQ?: string): Promise<number | undefined> {
+  const p = await portee(actor);
+  if (p.niveau === 'global') return agenceIdQ ? parseInt(agenceIdQ, 10) : undefined;
+  return p.agenceId ?? -1;
 }
 
 export async function getKpis(actor: JwtPayload, query: Record<string, unknown>) {
-  const agenceId = actorAgenceId(actor, query.agence_id as string | undefined);
+  const agenceId = await actorAgenceId(actor, query.agence_id as string | undefined);
   const dateFilter = periodFilter(query.periode as string | undefined);
   // Client a un champ agenceId direct ; Prospect ne l'a que via son commercial assigné.
   const clientAgence = agenceId ? { agenceId } : {};
@@ -59,10 +61,11 @@ export async function getKpis(actor: JwtPayload, query: Record<string, unknown>)
 export async function getPerformancesIndividuelles(actor: JwtPayload, query: Record<string, unknown>) {
   const { skip, take, page, perPage } = parsePagination(query);
   const dateFilter = periodFilter(query.periode as string | undefined);
-  const agenceId = actor.role !== 'admin' ? actor.agenceId : (query.agence_id ? parseInt(query.agence_id as string, 10) : undefined);
+  const p = await portee(actor);
+  const agenceId = p.niveau === 'global' && query.agence_id ? parseInt(query.agence_id as string, 10) : undefined;
 
   const agents = await prisma.agent.findMany({
-    where: agenceId ? { utilisateur: { agenceId } } : {},
+    where: { AND: [whereAgents(p), agenceId ? { utilisateur: { agenceId } } : {}] },
     include: {
       utilisateur: {
         select: {
@@ -125,15 +128,10 @@ export async function getPerformancesEquipes(actor: JwtPayload, query: Record<st
   const { skip, take, page, perPage } = parsePagination(query);
   const dateFilter = periodFilter(query.periode as string | undefined);
 
-  let where: Record<string, unknown>;
-  if (actor.role === 'backoffice') {
-    // Un chef d'équipe ne voit que la (les) équipe(s) dont il est responsable.
-    const equipeIds = await getResponsableEquipeIds(actor.sub);
-    where = { id: { in: equipeIds.length > 0 ? equipeIds : [-1] } };
-  } else {
-    const agenceId = actor.role !== 'admin' ? actor.agenceId : (query.agence_id ? parseInt(query.agence_id as string, 10) : undefined);
-    where = agenceId ? { agenceId } : {};
-  }
+  // Un chef d'équipe ne voit que les équipes dont il est responsable ; un responsable d'agence, celles de son agence.
+  const p = await portee(actor);
+  const agenceId = p.niveau === 'global' && query.agence_id ? parseInt(query.agence_id as string, 10) : undefined;
+  const where: Prisma.EquipeWhereInput = { AND: [whereEquipes(p), agenceId ? { agenceId } : {}] };
 
   const equipes = await prisma.equipe.findMany({
     where,
@@ -188,7 +186,7 @@ export async function getPerformancesEquipes(actor: JwtPayload, query: Record<st
 
 export async function getTransactionsParMois(actor: JwtPayload, query: Record<string, unknown>) {
   const nbMois = parseInt((query.nb_mois as string) ?? '6', 10);
-  const agenceId = actor.role !== 'admin' ? actor.agenceId : (query.agence_id ? parseInt(query.agence_id as string, 10) : undefined);
+  const agenceId = await actorAgenceId(actor, query.agence_id as string | undefined);
 
   const results = [];
   const now = new Date();
@@ -222,8 +220,8 @@ export async function getTransactionsParMois(actor: JwtPayload, query: Record<st
 }
 
 export async function getProspectsParStatut(actor: JwtPayload, query: Record<string, unknown>) {
-  const agenceId = actorAgenceId(actor, query.agence_id as string | undefined);
-  const prospectAgence = agenceId ? { commercial: { agenceId } } : {};
+  const agenceId = await actorAgenceId(actor, query.agence_id as string | undefined);
+  const prospectAgence: Prisma.ProspectWhereInput = agenceId ? { commercial: { agenceId } } : {};
 
   const STATUTS = [
     { statut: 'nouveau', label: 'Nouveau', couleur: '#94a3b8' },

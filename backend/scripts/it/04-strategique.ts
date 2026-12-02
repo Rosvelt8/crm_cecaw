@@ -272,7 +272,9 @@ const aujourdhuiIso = () => new Date().toISOString().slice(0, 10);
   const canalEmail = await api(admin.token, 'POST', '/campagnes', { nom: 'Campagne Email IT', criteres: {}, canal: 'email', message: 'Test', date_debut: aujourdhuiIso() });
   await api(admin.token, 'POST', `/campagnes/${canalEmail.corps.data.id}/lancer`, {});
   const detailEmail = await api(admin.token, 'GET', `/campagnes/${canalEmail.corps.data.id}`);
-  verifier((detailEmail.corps.data.resume?.en_attente_canal ?? 0) >= 1, 'un canal email non construit met les cibles en attente sans rien envoyer', detailEmail.corps.data.resume);
+  // Lot 7 : le canal email est actif. Sans SMTP, l'envoi est simulé (mise en file) ; une cible sans adresse est en échec. Plus aucune « attente de canal ».
+  const resumeEmail = detailEmail.corps.data.resume ?? {};
+  verifier((resumeEmail.en_attente_canal ?? 0) === 0 && (resumeEmail.mise_en_file ?? resumeEmail.mises_en_file ?? 0) + (resumeEmail.echec ?? 0) >= 1, 'canal email : envoi simulé sans SMTP, échec explicite sans adresse, plus d\'attente de canal', resumeEmail);
 
   titre('Canal WhatsApp : registre de canaux (point 17) et préférence client (point 18)');
   const msgWhatsapp = await mettreEnFileSms({ telephone: '677998877', message: 'Test WhatsApp', canal: 'whatsapp' });

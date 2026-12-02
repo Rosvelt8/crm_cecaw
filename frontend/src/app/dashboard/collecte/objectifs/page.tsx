@@ -104,15 +104,7 @@ export default function ObjectifsPage() {
     equipeService.getEquipes({ per_page: 100 }).then((r) => setEquipes(r.data ?? [])).catch(() => {});
   }, [loadObjectifs]);
 
-  const visibleObjectifs = isAgent && utilisateurId
-    ? objectifs.filter((o) => {
-        const agentIds: string[] = (o.agentIds ?? o.agents ?? []).map((a: any) =>
-          typeof a === 'object' ? String(a.id ?? a.utilisateurId) : String(a)
-        );
-        if (o.assignationType === 'agents') return agentIds.includes(utilisateurId);
-        return false;
-      })
-    : objectifs;
+  const visibleObjectifs = objectifs;
 
   const { paginated, ...pagination } = usePagination(visibleObjectifs, 15);
 

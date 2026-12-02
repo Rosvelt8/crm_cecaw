@@ -188,8 +188,11 @@ export async function sauvegarder(actor: JwtPayload, demandeId: number, corps: C
         where: { id: demandeId },
         data: { statut: 'analyse_en_cours', analyseParId: actor.sub },
       });
-      await consignerActe('demande', demandeId, 'analyse', actor.sub, 'Début de l\'analyse', tx);
     }
+    // Chaque analyste qui touche à la grille est consigné : la séparation analyse / décision
+    // vaut aussi pour celui qui reprend ou termine une analyse commencée par un autre.
+    const deja = await tx.acteWorkflow.findFirst({ where: { entiteType: 'demande', entiteId: demandeId, etape: 'analyse', acteurId: actor.sub }, select: { id: true } });
+    if (!deja) await consignerActe('demande', demandeId, 'analyse', actor.sub, demande.statut === 'kyc_valide' ? "Début de l'analyse" : "Reprise de l'analyse", tx);
     return g;
   });
 
@@ -279,6 +282,8 @@ export async function terminer(actor: JwtPayload, demandeId: number) {
       where: { id: demandeId },
       data: { statut: 'comite_en_attente', analyseParId: actor.sub, scoreValeur: score.valeur, scoreClasse: score.classe },
     });
+    const deja = await tx.acteWorkflow.findFirst({ where: { entiteType: 'demande', entiteId: demandeId, etape: 'analyse', acteurId: actor.sub }, select: { id: true } });
+    if (!deja) await consignerActe('demande', demandeId, 'analyse', actor.sub, "Fin de l'analyse", tx);
     await consignerActe('demande', demandeId, 'analyse_terminee', actor.sub, `Score ${score.valeur}/100 (${score.classe})`, tx);
   });
 

@@ -48,8 +48,8 @@ function SortIcon({ active, dir }: { active: boolean; dir: SortDir }) {
 }
 
 export default function StatistiquesPage() {
-  const { storageRole } = useAuth();
-  const isChefEquipe = storageRole === 'backoffice';
+  const { niveau } = useAuth();
+  const isChefEquipe = niveau === 'equipe';
 
   const [agences, setAgences] = useState<any[]>([]);
   const [kpis, setKpis] = useState({ prospects: 0, convertis: 0, clients: 0, collecte: 0, taux: 0, objAtteints: 0, objTotal: 0 });

@@ -6,6 +6,7 @@ import { requirePermission as can } from '../../middleware/permissions';
 import { success, created, noContent } from '../../lib/response';
 import { createLog } from '../../lib/logger';
 import { ErreurMetier } from '../../lib/rbac';
+import { recalculerZones } from '../../lib/montants';
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) =>
   async (req: Request, res: Response, next: NextFunction) => { try { await fn(req, res); } catch (e) { next(e); } };
@@ -125,7 +126,9 @@ router.post('/zones', can('organisation:CREATE'), wrap(async (req, res) => {
   await verifierParent(null, b.parentId);
   const zone = await prisma.zone.create({ data: b as never });
   await log(req, 'CREATE_ZONE', 'zone', zone.id, `Création de la ${zone.type} ${zone.nom}`);
-  return created(res, zone);
+  // Un périmètre dessiné rattache les clients et prospects qui s'y trouvent.
+  const rattaches = b.geometrie ? await recalculerZones() : 0;
+  return created(res, { ...zone, fiches_rattachees: rattaches });
 }));
 router.put('/zones/:id', can('organisation:UPDATE'), wrap(async (req, res) => {
   const b = zoneSchema.partial().parse(req.body);
@@ -133,7 +136,9 @@ router.put('/zones/:id', can('organisation:UPDATE'), wrap(async (req, res) => {
   await verifierParent(pid(req), b.parentId);
   const zone = await prisma.zone.update({ where: { id: pid(req) }, data: b as never });
   await log(req, 'UPDATE_ZONE', 'zone', zone.id, `Modification de la ${zone.type} ${zone.nom}`);
-  return success(res, zone);
+  // Périmètre changé (ou retiré) : les zones des fiches géolocalisées sont recalculées.
+  const rattaches = 'geometrie' in b ? await recalculerZones() : 0;
+  return success(res, { ...zone, fiches_rattachees: rattaches });
 }));
 router.delete('/zones/:id', can('organisation:UPDATE'), wrap(async (req, res) => {
   const utilisee = await prisma.zone.findUnique({ where: { id: pid(req) }, select: { _count: { select: { clients: true, prospects: true, enfants: true } } } });

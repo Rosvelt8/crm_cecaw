@@ -18,7 +18,7 @@ export const compteService = {
    */
   transaction: async (
     id: number | string,
-    payload: { type: 'credit' | 'debit'; montant: number; motif?: string; agent_id: number },
+    payload: { type: 'credit' | 'debit'; montant: number; motif?: string; agent_id: number; client_uid?: string },
   ) => {
     const { data: body } = await apiClient.post(`/comptes/${id}/transactions`, payload);
     return body.data;

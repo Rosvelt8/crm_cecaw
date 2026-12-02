@@ -22,8 +22,16 @@ function isOnline(dernierePositionAt: string | null): boolean {
   return Date.now() - new Date(dernierePositionAt).getTime() < 60 * 60 * 1000;
 }
 
-type Form = { utilisateurId: string; matricule: string; secteur: string };
-const EMPTY: Form = { utilisateurId: '', matricule: '', secteur: '' };
+type TypeAgent = 'commercial' | 'collecteur' | 'recouvrement' | 'mixte' | 'credit';
+const TYPES_AGENT: { value: TypeAgent; label: string }[] = [
+  { value: 'commercial', label: 'Commercial / chargé de clientèle' },
+  { value: 'collecteur', label: 'Collecteur' },
+  { value: 'recouvrement', label: 'Agent de recouvrement' },
+  { value: 'credit', label: 'Agent de crédit' },
+  { value: 'mixte', label: 'Mixte' },
+];
+type Form = { utilisateurId: string; matricule: string; secteur: string; type: TypeAgent; codeCoreBanking: string };
+const EMPTY: Form = { utilisateurId: '', matricule: '', secteur: '', type: 'commercial', codeCoreBanking: '' };
 
 const agentSchema = z.object({
   utilisateurId: z.string().optional(),
@@ -112,7 +120,7 @@ export default function AgentsPage() {
   };
 
   const openEdit = (a: any) => {
-    setForm({ utilisateurId: String(a.utilisateurId), matricule: a.matricule ?? '', secteur: a.secteur ?? '' });
+    setForm({ utilisateurId: String(a.utilisateurId), matricule: a.matricule ?? '', secteur: a.secteur ?? '', type: (a.type as TypeAgent) ?? 'commercial', codeCoreBanking: a.codeCoreBanking ?? '' });
     setErrors({});
     setModal({ id: a.id });
   };
@@ -129,10 +137,12 @@ export default function AgentsPage() {
           utilisateur_id: Number(form.utilisateurId),
           matricule: form.matricule.trim(),
           secteur: form.secteur.trim() || undefined,
+          type: form.type,
+          code_core_banking: form.codeCoreBanking.trim() || null,
         });
         toast.success('Profil agent créé');
       } else if (modal && typeof modal === 'object') {
-        await agentService.update(modal.id, { matricule: form.matricule.trim(), secteur: form.secteur.trim() });
+        await agentService.update(modal.id, { matricule: form.matricule.trim(), secteur: form.secteur.trim(), type: form.type, code_core_banking: form.codeCoreBanking.trim() || null });
         toast.success('Profil agent mis à jour');
       }
       setModal(null);
@@ -297,6 +307,22 @@ export default function AgentsPage() {
                 <Label>Secteur / Zone</Label>
                 <Input value={form.secteur} onChange={(e) => setForm({ ...form, secteur: e.target.value })} placeholder="ex: Zone Akwa-Nord" />
                 {errors.secteur && <p className="text-xs text-red-500">{errors.secteur}</p>}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Type d'agent</Label>
+                  <Select value={form.type} onValueChange={(v) => setForm({ ...form, type: v as TypeAgent })}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {TYPES_AGENT.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Code core banking</Label>
+                  <Input value={form.codeCoreBanking} onChange={(e) => setForm({ ...form, codeCoreBanking: e.target.value })} placeholder="ex: NAFACK-L" />
+                  <p className="text-[10px] text-muted-foreground">Code de l'agent dans Cloudbank / Auxobank, pour rattacher ses opérations importées.</p>
+                </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <Button type="button" variant="ghost" onClick={() => setModal(null)}>Annuler</Button>

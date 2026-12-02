@@ -34,8 +34,8 @@ const ROLE_COLORS: Record<BackendRole, string> = {
   backoffice: 'bg-blue-100 text-blue-700', agent: 'bg-emerald-100 text-emerald-700',
 };
 
-type Form = { nom: string; prenom: string; email: string; role: BackendRole; fonction: string; agenceId: string; equipeId: string; actif: boolean };
-const EMPTY: Form = { nom: '', prenom: '', email: '', role: 'agent', fonction: '', agenceId: '', equipeId: '', actif: true };
+type Form = { nom: string; prenom: string; email: string; role: BackendRole; roles: string[]; fonction: string; agenceId: string; equipeId: string; actif: boolean };
+const EMPTY: Form = { nom: '', prenom: '', email: '', role: 'agent', roles: [], fonction: '', agenceId: '', equipeId: '', actif: true };
 
 const userSchema = z.object({
   nom: z.string().trim().min(1, 'Nom requis').max(100, 'Maximum 100 caractères'),
@@ -160,7 +160,7 @@ export default function UtilisateursPage() {
     setEditMode(false);
     setErrors({});
     setForm({
-      nom: u.nom, prenom: u.prenom, email: u.email, role: roleSlug(u),
+      nom: u.nom, prenom: u.prenom, email: u.email, role: roleSlug(u), roles: [],
       fonction: u.fonction ?? '', actif: u.actif ?? true,
       agenceId: String(u.agence_id ?? u.agence?.id ?? ''),
       equipeId: String(u.equipe_id ?? u.equipe?.id ?? ''),
@@ -174,12 +174,13 @@ export default function UtilisateursPage() {
     e.preventDefault();
     const fieldErrors = validateForm(form);
     if (fieldErrors) { setErrors(fieldErrors); toast.error(Object.values(fieldErrors)[0]); return; }
+    if (form.roles.length === 0) { setErrors({ roles: 'Choisissez au moins un rôle' }); toast.error('Choisissez au moins un rôle'); return; }
     setErrors({});
     setSaving(true);
     try {
       await userService.create({
         nom: form.nom, prenom: form.prenom, email: form.email,
-        role: form.role, fonction: form.fonction || undefined,
+        roles: form.roles, fonction: form.fonction || undefined,
         agence_id: Number(form.agenceId) || 0,
         equipe_id: form.equipeId ? Number(form.equipeId) : undefined,
         actif: form.actif,
@@ -583,17 +584,29 @@ export default function UtilisateursPage() {
                 <Input value={form.fonction} onChange={(e) => setForm({ ...form, fonction: e.target.value })} placeholder="ex: Agent de collecte" />
                 {errors.fonction && <p className="text-xs text-red-500">{errors.fonction}</p>}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Rôle historique (repli)</Label>
-                  <Select value={form.role} onValueChange={(v) => setForm({ ...form, role: v as BackendRole })}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {(Object.keys(ROLE_LABELS) as BackendRole[]).map((r) => <SelectItem key={r} value={r}>{ROLE_LABELS[r]}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-[10px] text-muted-foreground">Rôle précis (R01-R17) à affecter ensuite depuis Paramètres &gt; Rôles et droits.</p>
+              <div className="space-y-1.5">
+                <Label className="text-xs">Rôles *</Label>
+                <div className="max-h-44 overflow-y-auto rounded-lg border divide-y">
+                  {rolesRbac.filter((r) => r.actif !== false).map((r) => {
+                    const coche = form.roles.includes(r.code);
+                    return (
+                      <label key={r.code} className={cn('flex items-start gap-2 px-3 py-2 text-xs cursor-pointer', coche && 'bg-brand-50')}>
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={coche}
+                          onChange={(e) => setForm({ ...form, roles: e.target.checked ? [...form.roles, r.code] : form.roles.filter((c) => c !== r.code) })}
+                        />
+                        <span><span className="font-mono font-semibold mr-1">{r.code}</span>{r.nom}</span>
+                      </label>
+                    );
+                  })}
+                  {rolesRbac.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">Référentiel des rôles indisponible.</p>}
                 </div>
+                {errors.roles && <p className="text-xs text-red-500">{errors.roles}</p>}
+                <p className="text-[10px] text-muted-foreground">Les droits et le périmètre de l'utilisateur découlent de ces rôles ; modifiables ensuite dans Paramètres &gt; Rôles et droits.</p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label className="text-xs">Agence</Label>
                   <Select value={form.agenceId || '__none__'} onValueChange={(v) => setForm({ ...form, agenceId: v === '__none__' ? '' : v, equipeId: '' })}>

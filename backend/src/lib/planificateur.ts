@@ -10,6 +10,7 @@ import { recalculerObjectifs } from '../modules/objectifs/objectifs.calcul';
 import { recalculerScoresClients } from './segmentation';
 import { genererRelancesCommerciales } from './relancesCommerciales';
 import { depistagePortefeuilleComplet, synchroSanctionsPlanifiee } from '../modules/screening/sanctionsTaches';
+import { executerDepuisDossier } from '../modules/synchro/synchro.service';
 
 /**
  * Planificateur de tâches. Les tâches quotidiennes sont verrouillées en base : la ligne
@@ -65,6 +66,7 @@ export const TACHES: Tache[] = [
   { nom: 'sanctions_portefeuille', libelle: 'Contrôle de tout le portefeuille clients et prospects contre les listes de sanctions (première mise en service ; lancement manuel)', manuelle: true, executer: depistagePortefeuilleComplet },
   { nom: 'sauvegarde', libelle: 'Sauvegarde chiffrée de la base', heureUtc: 2, actif: () => process.env.BACKUP_ENABLED === 'true', executer: sauvegarder },
   { nom: 'file_sms', libelle: "Envoi des SMS en attente", intervalMin: 2, executer: () => traiterFileSms() },
+  { nom: 'synchro_core_banking', libelle: 'Import des extraits core banking déposés dans SYNCHRO_DIR, dans l\'ordre du dictionnaire (lancement manuel ; à planifier quand la DSI dépose les fichiers chaque nuit)', manuelle: true, actif: () => Boolean(process.env.SYNCHRO_DIR), executer: () => executerDepuisDossier() },
 ];
 
 const aujourdhui = () => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d; };

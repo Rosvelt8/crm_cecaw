@@ -61,8 +61,10 @@ const attendreCondition = async <T>(fn: () => Promise<T | null | undefined | fal
   const sync = (corps: object = {}) => api(admin.token, 'POST', '/conformite/sanctions/synchroniser', corps);
   const controle = (token: string, corps: Record<string, unknown>) => api(token, 'POST', '/conformite/screenings', corps);
   const historique = async (clientId: number) => (await api(r06.token, 'GET', `/conformite/clients/${clientId}/historique`)).corps?.data as any[] | undefined;
+  // Un téléphone distinct par client : depuis le Lot 2, un doublon exact de téléphone est refusé (409).
+  let compteurTel = 0;
   const creerClient = async (corps: Record<string, unknown>) => {
-    const r = await api(r05.token, 'POST', '/clients', { telephone: '677000000', adresse: 'Douala', agence_id: 1, email: '', type_personne: 'physique', ...corps });
+    const r = await api(r05.token, 'POST', '/clients', { telephone: `6771${String(++compteurTel).padStart(5, '0')}`, adresse: 'Douala', agence_id: 1, email: '', type_personne: 'physique', ...corps });
     if (r.statut !== 201) throw new Error(`Création client impossible : ${JSON.stringify(r.corps)}`);
     return r.corps.data.id as number;
   };

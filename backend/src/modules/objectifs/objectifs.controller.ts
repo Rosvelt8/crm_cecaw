@@ -29,13 +29,13 @@ export const list = async (req: Request, res: Response, next: NextFunction) => {
 };
 
 export const getOne = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.getOne(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.getOne(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 /** Projection de tendance et cible réajustée suggérée (compléments stratégiques, point 14). */
 export const projection = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const o = await svc.getOne(parseInt(req.params.id, 10));
+    const o = await svc.getOne(parseInt(req.params.id, 10), req.user!);
     const { projeterAvancement, estIndicateurDeStock } = await import('./objectifs.calcul');
     return success(res, projeterAvancement(o.dateDebut, o.dateFin, Number(o.cible), Number(o.realise), new Date(), estIndicateurDeStock(o.unite)));
   } catch (e) { return next(e); }
@@ -61,7 +61,7 @@ export const update = async (req: Request, res: Response, next: NextFunction) =>
     const id = parseInt(req.params.id, 10);
     const body = schema.partial().parse(req.body);
     if (body.categorie !== undefined || body.unite !== undefined) {
-      const actuel = await svc.getOne(id);
+      const actuel = await svc.getOne(id, req.user!);
       verifierUnite(body.categorie ?? actuel.categorie, body.unite ?? actuel.unite);
     }
     return success(res, await svc.update(id, body as Record<string, unknown>, req.user!));

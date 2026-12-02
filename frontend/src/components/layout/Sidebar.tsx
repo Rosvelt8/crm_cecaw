@@ -38,6 +38,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Prospects',    href: '/dashboard/marketing/prospects',    icon: Users,       perm: ['crm:VIEW'] },
       { label: 'Clients',      href: '/dashboard/marketing/clients',      icon: UserSquare2, perm: ['crm:VIEW'] },
+      { label: 'Doublons',     href: '/dashboard/marketing/clients/doublons', icon: UserSquare2, perm: ['crm:APPROVE', 'crm:EXPORT'] },
       { label: 'Segmentation', href: '/dashboard/marketing/segmentation', icon: PieChart, perm: ['crm:VIEW'] },
       { label: 'Campagnes',    href: '/dashboard/marketing/campagnes',    icon: Megaphone, perm: ['communication:VIEW', 'crm:VIEW'] },
       { label: 'Évaluation campagnes', href: '/dashboard/marketing/campagnes/evaluation', icon: Gauge, perm: ['communication:VIEW', 'crm:VIEW'], exact: true },
@@ -72,6 +73,7 @@ const NAV_GROUPS: NavGroup[] = [
     icon: AlertOctagon,
     items: [
       { label: 'Dossiers impayés', href: '/dashboard/recouvrement', icon: AlertOctagon, perm: ['recouvrement:VIEW'] },
+      { label: 'Encaissements', href: '/dashboard/recouvrement/encaissements', icon: AlertOctagon, perm: ['recouvrement:VIEW'] },
     ],
   },
   {

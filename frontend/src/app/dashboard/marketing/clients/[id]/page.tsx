@@ -27,6 +27,8 @@ import ClientFinances from '@/components/credit/ClientFinances';
 import ClientSynthese360 from '@/components/credit/ClientSynthese360';
 import ClientInteractions from '@/components/credit/ClientInteractions';
 import SanctionsClientCard from '@/components/conformite/SanctionsClientCard';
+import LocalisationsEntite from '@/components/carte/LocalisationsEntite';
+import MiniCarte from '@/components/carte/MiniCarte';
 
 const STATUT_CLIENT_COLOR: Record<string, string> = {
   actif:      'bg-emerald-100 text-emerald-700',
@@ -162,14 +164,6 @@ export default function ClientDetailPage() {
     );
   }
 
-  if (isAgent && String(client.commercialId ?? client.commercial?.id) !== utilisateurId) {
-    return (
-      <div className="flex flex-col items-center justify-center py-32 gap-4">
-        <p className="text-muted-foreground">Accès refusé — ce client ne vous appartient pas.</p>
-        <Button variant="ghost" onClick={() => router.back()}>Retour</Button>
-      </div>
-    );
-  }
 
   const agenceNom    = client.agence?.nom ?? '—';
   const commercialNom = client.commercial
@@ -251,6 +245,7 @@ export default function ClientDetailPage() {
         montant,
         motif: txForm.motif || undefined,
         agent_id: Number(txForm.agentId),
+        client_uid: crypto.randomUUID(),
       });
       toast.success('Transaction enregistrée');
       setTxModal(null);
@@ -385,6 +380,26 @@ export default function ClientDetailPage() {
                 <p className="text-sm text-foreground/80">{client.notes}</p>
               </div>
             )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* ── Localisations : domicile, activité, autres lieux ; crédits et impayés du client sur la carte ── */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Localisations</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <LocalisationsEntite rattachement={{ client_id: Number(id) }} editable={can('crm:UPDATE')} hauteur={240} />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Sur la carte</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <MiniCarte filtres={{ types: ['clients', 'garanties', 'impayes', 'arrivees', 'photos'], client_id: Number(id) }} hauteur={240} titre="Client, garanties, impayés, passages et photos" />
           </CardContent>
         </Card>
       </div>

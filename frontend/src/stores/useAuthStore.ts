@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { usePermissionsStore } from './usePermissionsStore';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { TOKEN_KEYS } from '@/constants';
 import type { User } from '@/types/user';
@@ -42,6 +43,7 @@ export const useAuthStore = create<AuthStore>()(
       },
 
       logout: () => {
+        usePermissionsStore.getState().reset();
         localStorage.removeItem(TOKEN_KEYS.access);
         localStorage.removeItem(TOKEN_KEYS.refresh);
         set({

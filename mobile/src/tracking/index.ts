@@ -163,7 +163,7 @@ export async function sendCurrentPosition(
 
   const { latitude, longitude } = position.coords;
   try {
-    await sendPosition(agentId, latitude, longitude);
+    await sendPosition(agentId, latitude, longitude, new Date().toISOString());
     await noterEnvoi('manuel');
     return { ok: true, queued: false };
   } catch {

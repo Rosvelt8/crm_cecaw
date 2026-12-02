@@ -17,6 +17,8 @@ export interface PermissionRef { id: number; code: string; domaine: string; doma
 export interface ZoneRef {
   id: number; nom: string; code: string | null; type: 'zone' | 'secteur'; parentId: number | null; agenceId: number | null;
   latitude: string | null; longitude: string | null; population: number | null; potentielEstime: string | null; actif: boolean;
+  /** Périmètre GeoJSON (`Polygon`) dessiné dans Paramètres › Zones ; sert au rattachement automatique des clients. */
+  geometrie?: { type: string; coordinates: number[][][] } | null;
   agence: { id: number; nom: string } | null;
   agents: { agent: { id: number; matricule: string; utilisateur: { prenom: string; nom: string } } }[];
   _count: { clients: number; prospects: number; enfants: number };
@@ -55,7 +57,7 @@ export const adminService = {
   definirTypeProduit: async (produitId: number, type: 'epargne' | 'credit' | 'autre') => data(await apiClient.put(`/parametrages/produits/${produitId}/type`, { type })),
 
   // RBAC
-  moi: async () => data<{ droits: string[]; roles: string[] }>(await apiClient.get('/rbac/me')),
+  moi: async () => data<{ droits: string[]; roles: string[]; niveau?: 'global' | 'agence' | 'equipe' | 'propre'; est_global?: boolean; agence_id?: number | null; equipe_id?: number | null; equipe_ids?: number[]; agent_id?: number | null }>(await apiClient.get('/rbac/me')),
   roles: async () => data<RoleRef[]>(await apiClient.get('/rbac/roles')),
   permissions: async () => data<PermissionRef[]>(await apiClient.get('/rbac/permissions')),
   definirDroitsRole: async (id: number, codes: string[]) => data(await apiClient.put(`/rbac/roles/${id}/permissions`, { codes })),

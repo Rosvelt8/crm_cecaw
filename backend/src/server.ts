@@ -4,11 +4,14 @@ import jwt from 'jsonwebtoken';
 import app from './app';
 import { env } from './config/env';
 import prisma from './lib/prisma';
-import { setIO } from './lib/socket';
-import { synchroniserReferentiel } from './lib/rbac';
+import { agenceRoom, setIO, terrainGlobalRoom, userRoom } from './lib/socket';
+import { profilUtilisateur, synchroniserReferentiel } from './lib/rbac';
+import { portee, Portee } from './lib/portee';
 import { synchroniserPlanComptable } from './lib/compta';
 import { synchroniserDeclencheurs } from './lib/notifier';
 import { rattraperDonnees } from './lib/montants';
+import { rattraperLocalisations } from './modules/localisation/localisation.service';
+import { rattraperImputations } from './modules/credit/credit.service';
 import { demarrerPlanificateur } from './lib/planificateur';
 import { AuthJwtPayload } from './middleware/auth';
 
@@ -19,8 +22,8 @@ const io = new SocketServer(httpServer, {
 });
 setIO(io);
 
-/** Salle des postes de supervision : ils recoivent les positions des agents. */
-const TERRAIN_ROOM = 'terrain';
+/** Salles des postes de supervision : par agence, ou tout le reseau pour une portee globale (lib/socket.ts). */
+const TERRAIN_GLOBAL = terrainGlobalRoom();
 
 /** Salle propre a un agent, permettant de lui adresser une demande de position. */
 const agentRoom = (agentId: number) => `agent:${agentId}`;
@@ -70,24 +73,32 @@ io.use((socket, next) => {
   return next();
 });
 
-io.on('connection', (socket: Socket) => {
+io.on('connection', async (socket: Socket) => {
   const user = socket.data.user as AuthJwtPayload;
+
+  // Le jeton prouve l'identite ; le compte et son perimetre sont relus en base, comme pour l'API.
+  const profil = await profilUtilisateur(user.sub).catch(() => null);
+  if (!profil || !profil.actif) { socket.emit('session:refused', { motif: 'Compte suspendu' }); socket.disconnect(true); return; }
+  const p = await portee({ ...user, role: profil.role, agenceId: profil.agenceId, equipeId: profil.equipeId }).catch(() => null);
+  if (!p) { socket.disconnect(true); return; }
+  socket.data.portee = p;
 
   // Confirmation explicite : cote client, l'evenement `connect` est emis avant
   // que le serveur n'ait pu refuser le jeton. Sans cet accuse, l'interface
   // affichait « temps reel » sur une session en fait rejetee.
-  socket.emit('session:ready', { role: user.role });
+  socket.emit('session:ready', { role: profil.role, niveau: p.niveau });
 
-  if (user.role === 'agent') {
-    // Un telephone d'agent annonce la fiche a laquelle il correspond, afin de
-    // pouvoir recevoir une demande de position immediate depuis le back-office.
-    const agentId = Number(
-      socket.handshake.auth?.agent_id ?? socket.handshake.query.agent_id,
-    );
-    if (Number.isFinite(agentId)) socket.join(agentRoom(agentId));
-  } else {
-    socket.join(TERRAIN_ROOM);
-  }
+  // Salle personnelle : permet de couper les sessions d'un compte suspendu.
+  socket.join(userRoom(user.sub));
+
+  // Un telephone d'agent annonce la fiche a laquelle il correspond, afin de pouvoir
+  // recevoir une demande de position immediate ; seule sa propre fiche est acceptee.
+  const agentAnnonce = Number(socket.handshake.auth?.agent_id ?? socket.handshake.query.agent_id);
+  if (Number.isFinite(agentAnnonce) && p.agentId === agentAnnonce) socket.join(agentRoom(agentAnnonce));
+
+  // Postes de supervision : les positions circulent par agence, le reseau entier pour une portee globale.
+  if (p.niveau === 'global') socket.join(TERRAIN_GLOBAL);
+  else if (p.niveau !== 'propre' && p.agenceId) socket.join(agenceRoom(p.agenceId));
 
   /**
    * Le back-office demande la position instantanee d'un agent.
@@ -95,7 +106,7 @@ io.on('connection', (socket: Socket) => {
    * appelant `PATCH /agents/:id/position` comme lors d'un releve ordinaire.
    */
   socket.on('agent:position:request', (payload: { agent_id?: number }) => {
-    if (socket.data.user?.role === 'agent') return;
+    if ((socket.data.portee as Portee | undefined)?.niveau === 'propre') return;
     const agentId = Number(payload?.agent_id);
     if (!Number.isFinite(agentId)) return;
 
@@ -118,7 +129,9 @@ async function start() {
   // Amorçage idempotent des données de référence ; un échec est signalé sans empêcher le démarrage.
   await synchroniserPlanComptable().catch((err) => console.error('[compta] plan comptable :', err));
   await synchroniserDeclencheurs().catch((err) => console.error('[notifications] déclencheurs :', err));
-  await rattraperDonnees().then((r) => { if (r.revenus || r.zones) console.log(`[rattrapage] ${r.revenus} revenu(s) converti(s), ${r.zones} rattachement(s) de zone`); }).catch((err) => console.error('[rattrapage]', err));
+  await rattraperDonnees().then((r) => { if (r.revenus || r.zones || r.telephones) console.log(`[rattrapage] ${r.revenus} revenu(s) converti(s), ${r.zones} rattachement(s) de zone, ${r.telephones} téléphone(s) normalisé(s)`); }).catch((err) => console.error('[rattrapage]', err));
+  await rattraperLocalisations().then((n) => { if (n) console.log(`[rattrapage] ${n} localisation(s) reprise(s) des colonnes historiques`); }).catch((err) => console.error('[rattrapage localisations]', err));
+  await rattraperImputations().then((n) => { if (n) console.log(`[rattrapage] ${n} imputation(s) reconstituée(s) sur les remboursements anciens`); }).catch((err) => console.error('[rattrapage imputations]', err));
   httpServer.listen(env.PORT, () => {
     console.log(`[cecaw] Backend running on port ${env.PORT} (${env.NODE_ENV})`);
     demarrerPlanificateur();

@@ -5,6 +5,7 @@ import { Tabs, useRouter } from 'expo-router';
 // les 20 polices d'icones, alors qu'une seule est utilisee.
 import Feather from '@expo/vector-icons/Feather';
 import { colors, fonts } from '../../src/theme';
+import { useSession } from '../../src/store/session';
 
 type IconName = React.ComponentProps<typeof Feather>['name'];
 
@@ -13,15 +14,21 @@ type IconName = React.ComponentProps<typeof Feather>['name'];
  * commercial : on prospecte, on convertit en client, on suit ses objectifs.
  * Le profil, la securite et la geolocalisation vivent derriere l'engrenage.
  */
-const TABS: { name: string; title: string; icon: IconName }[] = [
-  { name: 'tournee', title: 'Tournée', icon: 'map' },
-  { name: 'index', title: 'Prospects', icon: 'user-plus' },
-  { name: 'clients', title: 'Clients', icon: 'users' },
-  { name: 'objectifs', title: 'Objectifs', icon: 'target' },
+const TABS: { name: string; title: string; icon: IconName; droits: string[] }[] = [
+  { name: 'tournee', title: 'Tournée', icon: 'map', droits: ['tournees:EXECUTE', 'tracking:EXECUTE'] },
+  { name: 'index', title: 'Prospects', icon: 'user-plus', droits: ['crm:CREATE'] },
+  { name: 'clients', title: 'Clients', icon: 'users', droits: ['crm:VIEW', 'collecte:EXECUTE'] },
+  { name: 'recouvrement', title: 'Recouvrement', icon: 'alert-octagon', droits: ['recouvrement:EXECUTE'] },
+  { name: 'objectifs', title: 'Objectifs', icon: 'target', droits: ['objectifs:VIEW'] },
 ];
 
 export default function TabsLayout() {
   const router = useRouter();
+  // Un onglet n'apparaît qu'à qui détient un des droits listés : un collecteur ne prospecte pas,
+  // un recouvreur ne suit pas d'objectifs commerciaux. Les droits viennent du serveur.
+  const can = useSession((s) => s.can);
+  const droits = useSession((s) => s.droits);
+  const visibles = React.useMemo(() => TABS.filter((t) => droits.length === 0 || can(...t.droits)), [droits, can]);
 
   return (
     <Tabs
@@ -60,6 +67,7 @@ export default function TabsLayout() {
           name={tab.name}
           options={{
             title: tab.title,
+            href: visibles.includes(tab) ? undefined : null,
             tabBarIcon: ({ color, size }) => (
               <Feather name={tab.icon} size={size - 2} color={color} />
             ),

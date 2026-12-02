@@ -12,6 +12,8 @@ export interface PieceJointe {
   type: string;
   taille: number;
   data: string;
+  /** Fichier d'origine, envoyé au serveur à l'enregistrement du formulaire. */
+  file?: File;
 }
 
 interface Pending {
@@ -67,6 +69,7 @@ export function AttachmentsInput({ value, onChange }: Props) {
         type: pending.file.type,
         taille: pending.file.size,
         data: pending.data,
+        file: pending.file,
       },
     ]);
     setPending(null);

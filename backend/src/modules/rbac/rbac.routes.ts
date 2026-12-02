@@ -7,6 +7,7 @@ import { success } from '../../lib/response';
 import { createLog } from '../../lib/logger';
 import { ErreurMetier, droitsEffectifs, rolesEffectifs, viderCacheDroits } from '../../lib/rbac';
 import { DOMAINES } from '../../lib/permissions';
+import { portee } from '../../lib/portee';
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) =>
   async (req: Request, res: Response, next: NextFunction) => { try { await fn(req, res); } catch (e) { next(e); } };
@@ -22,11 +23,11 @@ router.use(authenticate);
 
 /** Droits et rôles de l'utilisateur connecté : le frontend s'en sert pour bâtir menus et boutons. */
 router.get('/me', wrap(async (req, res) => {
-  const [droits, roles] = await Promise.all([
-    droitsEffectifs(req.user!.sub, req.user!.role),
-    rolesEffectifs(req.user!.sub, req.user!.role),
-  ]);
-  return success(res, { droits: [...droits].sort(), roles: [...roles].sort() });
+  const p = await portee(req.user!);
+  return success(res, {
+    droits: [...p.droits].sort(), roles: [...p.roles].sort(),
+    niveau: p.niveau, est_global: p.niveau === 'global', agence_id: p.agenceId, equipe_id: p.equipeId, equipe_ids: p.equipeIds, agent_id: p.agentId,
+  });
 }));
 
 router.get('/roles', can('securite:VIEW', 'socle:VIEW'), wrap(async (_req, res) => {

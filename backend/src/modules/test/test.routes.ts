@@ -21,7 +21,7 @@ router.post('/mail', async (req: Request, res: Response, next: NextFunction) => 
     if (!env.SMTP_HOST) {
       return res.status(503).json({
         success: false,
-        message: 'SMTP non configuré — définissez SMTP_HOST dans le .env',
+        message: "L'envoi de courriels n'est pas encore activé : contactez l'administrateur technique.",
       });
     }
 

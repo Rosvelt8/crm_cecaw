@@ -56,8 +56,10 @@ const aujourdhui = () => new Date().toISOString().slice(0, 10);
   // Ce test porte sur l'OFAC : les autres sources ont leur propre test (06-sources-sanctions).
   await api(admin.token, 'PUT', '/administration/parametres/conformite.ofac_listes', { valeur: ['sdn', 'non_sdn'] });
 
+  // Un téléphone distinct par client : depuis le Lot 2, un doublon exact de téléphone est refusé (409).
+  let compteurTel = 0;
   const creerClient = async (corps: Record<string, unknown>) => {
-    const r = await api(r05.token, 'POST', '/clients', { telephone: '677000000', adresse: 'Douala', agence_id: 1, email: '', ...corps });
+    const r = await api(r05.token, 'POST', '/clients', { telephone: `6770${String(++compteurTel).padStart(5, '0')}`, adresse: 'Douala', agence_id: 1, email: '', ...corps });
     if (r.statut !== 201) throw new Error(`Création client impossible : ${JSON.stringify(r.corps)}`);
     return r.corps.data.id as number;
   };

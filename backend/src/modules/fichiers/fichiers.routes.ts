@@ -5,6 +5,7 @@ import prisma from '../../lib/prisma';
 import { env } from '../../config/env';
 import { authenticate } from '../../middleware/auth';
 import { droitsEffectifs, ErreurMetier, rolesEffectifs } from '../../lib/rbac';
+import { estGlobal, portee } from '../../lib/portee';
 
 /**
  * Accès aux fichiers déposés (pièces d'identité, justificatifs, photos de visite, reçus).
@@ -40,8 +41,8 @@ router.get('/:nom', async (req: Request, res: Response, next: NextFunction) => {
 
     const agenceDuFichier = pj.client?.agenceId ?? pj.prospect?.commercial.agenceId ?? pj.dossierKyc?.client?.agenceId ?? pj.dossierKyc?.prospect?.commercial.agenceId
       ?? pj.demandeCredit?.agenceId ?? pj.visiteTournee?.tournee.agenceId ?? null;
-    const roles = await rolesEffectifs(req.user!.sub, req.user!.role);
-    const reseau = ROLES_RESEAU.some((r) => roles.has(r)) || req.user!.role === 'admin';
+    const p = await portee(req.user!);
+    const reseau = estGlobal(p) || ROLES_RESEAU.some((r) => p.roles.has(r));
     if (!reseau && agenceDuFichier !== null && agenceDuFichier !== req.user!.agenceId) throw new ErreurMetier('Fichier introuvable', 404);
 
     const chemin = path.resolve(env.UPLOAD_DIR, nom);

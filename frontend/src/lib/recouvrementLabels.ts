@@ -12,3 +12,21 @@ export const STATUTS: Record<string, { l: string; v: 'outline' | 'warning' | 'in
   regularise: { l: 'Régularisé', v: 'success' },
   irrecouvrable: { l: 'Irrécouvrable', v: 'secondary' },
 };
+
+export const PROMESSES: Record<string, { l: string; v: 'outline' | 'warning' | 'info' | 'destructive' | 'success' | 'secondary' }> = {
+  en_cours: { l: 'En cours', v: 'info' },
+  partielle: { l: 'Partiellement tenue', v: 'warning' },
+  tenue: { l: 'Tenue', v: 'success' },
+  rompue: { l: 'Rompue', v: 'destructive' },
+  annulee: { l: 'Annulée', v: 'outline' },
+};
+
+export const TYPES_ENCAISSEMENT: Record<string, string> = {
+  echeance: 'Remboursement', avance: 'Avance', regularisation: 'Régularisation',
+};
+
+export const MODES: Record<string, string> = { especes: 'Espèces', virement: 'Virement', compte: 'Prélèvement sur compte', cheque: 'Chèque' };
+
+export const TYPES_HISTORIQUE: Record<string, string> = {
+  encaissement: 'Encaissements', relance: 'Relances', promesse: 'Promesses', plan: 'Plans', dossier: 'Dossier', escalade: 'Escalades', acte: 'Actes', journal: 'Journal',
+};

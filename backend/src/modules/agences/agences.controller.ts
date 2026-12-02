@@ -23,7 +23,7 @@ export const list = async (req: Request, res: Response, next: NextFunction) => {
 
 export const getOne = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const data = await svc.getOne(parseInt(req.params.id, 10));
+    const data = await svc.getOne(parseInt(req.params.id, 10), req.user!);
     return success(res, data);
   } catch (e) { return next(e); }
 };

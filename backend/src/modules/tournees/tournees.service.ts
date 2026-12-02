@@ -8,6 +8,7 @@ import { arrondi } from '../../lib/finance/grilleAnalyse';
 import { parametreNombre } from '../../lib/parametres';
 import { emettre } from '../../lib/notifier';
 import { Point, coordonneesValides, distanceKm, distanceMetres, longueurCircuitKm, optimiserCircuit, detecterArrets, pointDansGeoJSON } from '../../lib/geo';
+import { portee, whereTournees } from '../../lib/portee';
 
 const JOUR_MS = 86_400_000;
 const debutJour = (d: Date | string) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
@@ -21,10 +22,7 @@ const versPoint = (lat: unknown, lng: unknown): Point | null => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function perimetre(actor: JwtPayload): Promise<Prisma.TourneeWhereInput> {
-  const roles = await rolesEffectifs(actor.sub, actor.role);
-  if (roles.has('R03') || roles.has('R13')) return {};
-  if (roles.has('R12') || roles.has('R04')) return actor.agenceId ? { agenceId: actor.agenceId } : { id: -1 };
-  return { agent: { utilisateurId: actor.sub } };
+  return whereTournees(await portee(actor));
 }
 
 const inclureTournee = {

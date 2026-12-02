@@ -110,7 +110,7 @@ export const ROLES_REFERENTIEL: RoleReferentiel[] = [
     droits: [
       ...d('socle', 'VIEW', 'EXECUTE'),
       ...d('organisation', 'VIEW', 'UPDATE'),
-      ...d('crm', 'VIEW', 'CREATE', 'UPDATE', 'EXPORT'),
+      ...d('crm', 'VIEW', 'CREATE', 'UPDATE', 'EXPORT', 'APPROVE'),
       ...d('kyc', 'VIEW'),
       ...d('comptes', 'VIEW', 'CREATE', 'UPDATE', 'EXECUTE', 'EXPORT'),
       ...d('credit', 'VIEW', 'CREATE', 'UPDATE', 'SUBMIT', 'APPROVE', 'REJECT', 'EXPORT'),
@@ -147,7 +147,7 @@ export const ROLES_REFERENTIEL: RoleReferentiel[] = [
     nom: 'Agent KYC / Conformité',
     description: 'Contrôle documentaire, KYC, LCB-FT, risque et validation conformité.',
     droits: [
-      ...d('crm', 'VIEW'),
+      ...d('crm', 'VIEW', 'APPROVE'),
       ...d('kyc', 'VIEW', 'UPDATE', 'EXECUTE', 'APPROVE', 'REJECT', 'AUDIT'),
       ...d('credit', 'VIEW'),
       ...d('communication', 'VIEW'),
@@ -332,6 +332,30 @@ export const REGLES_SEPARATION = [
     etapeA: 'kyc_creation', etapeB: 'kyc_validation', portee: 'dossier' as const,
     message: "Vous avez constitué ce dossier KYC : sa validation doit être faite par un autre acteur.",
   },
+  {
+    code: 'SEP-CREDIT-MONTAGE-DECAISSEMENT',
+    libelle: 'Le monteur du dossier ne peut pas exécuter le décaissement',
+    etapeA: 'montage', etapeB: 'decaissement', portee: 'dossier' as const,
+    message: 'Vous avez monté ce dossier : le décaissement doit être exécuté par un autre acteur.',
+  },
+  {
+    code: 'SEP-CREDIT-ANALYSE-DECAISSEMENT',
+    libelle: "L'analyste du dossier ne peut pas exécuter le décaissement",
+    etapeA: 'analyse', etapeB: 'decaissement', portee: 'dossier' as const,
+    message: 'Vous avez instruit ce dossier : le décaissement doit être exécuté par un autre acteur.',
+  },
+  {
+    code: 'SEP-CREDIT-MONTAGE-AVENANT',
+    libelle: "Le monteur du dossier n'approuve pas ses avenants",
+    etapeA: 'montage', etapeB: 'avenant', portee: 'dossier' as const,
+    message: "Vous avez monté ce dossier : l'avenant doit être approuvé par un autre acteur.",
+  },
+  {
+    code: 'SEP-CREDIT-DECISION-AVENANT',
+    libelle: "Le décideur du dossier n'approuve pas ses avenants",
+    etapeA: 'decision', etapeB: 'avenant', portee: 'dossier' as const,
+    message: "Vous avez décidé ce dossier : l'avenant doit être approuvé par un autre acteur.",
+  },
 ];
 
 /**
@@ -342,7 +366,8 @@ export const REGLES_SEPARATION = [
 export const REPLI_ROLE_HISTORIQUE: Record<RoleUtilisateur, string[] | '*'> = {
   admin: '*',
   manager: ['R04'],
-  backoffice: ['R12', 'R07'],
+  // Un compte de back-office sans affectation est traité comme un poste de caisse (décision CECAW).
+  backoffice: ['R09'],
   agent: ['R05', 'R10'],
 };
 
@@ -372,6 +397,7 @@ const CATALOGUE_DOMAINE: Record<string, Partial<Record<VerbePermission, string>>
     CREATE: 'Créer un prospect ou un client',
     UPDATE: 'Modifier un prospect ou un client, ses interactions et pièces jointes',
     EXPORT: 'Exporter la liste des prospects et clients',
+    APPROVE: 'Fusionner des fiches clients en doublon',
   },
   kyc: {
     VIEW: 'Consulter les dossiers KYC',

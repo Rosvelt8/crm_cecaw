@@ -14,7 +14,7 @@ export const list = async (req: Request, res: Response, next: NextFunction) => {
 };
 
 export const getOne = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.getOne(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.getOne(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const create = async (req: Request, res: Response, next: NextFunction) => {

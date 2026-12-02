@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import * as authApi from '../api/auth';
 import { setSessionLostHandler } from '../api/client';
-import { findMyAgent } from '../api/agents';
-import { ALLOWED_ROLE, DEFAULT_LOCK_DELAY_MIN, MAX_PIN_ATTEMPTS } from '../config';
+import { findMyAgent, mesDroits } from '../api/agents';
+import { DROITS_MOBILE, DEFAULT_LOCK_DELAY_MIN, MAX_PIN_ATTEMPTS } from '../config';
 import { definePin, hasPin, verifyPin, bumpAttempts, resetAttempts, getAttempts } from '../lib/pin';
 import { getItem, getJson, setItem, setJson, setSecure, wipeAll } from '../lib/storage';
 import { resumeTracking, stopTracking } from '../tracking';
@@ -23,6 +23,9 @@ interface SessionState {
   status: SessionStatus;
   user: User | null;
   agent: Agent | null;
+  /** Droits `domaine:VERBE` calcules par le serveur ; pilotent les onglets et actions affiches. */
+  droits: string[];
+  can: (...codes: string[]) => boolean;
   /** Delai d'inactivite avant verrouillage, en minutes. */
   lockDelayMin: number;
   /** Essais de code PIN restants avant purge des donnees locales. */
@@ -52,44 +55,62 @@ async function purge() {
 
 type Setter = (partial: Partial<SessionState>) => void;
 
+/**
+ * Ouvre les canaux qui exposent la position et les donnees de l'agent. Appele seulement
+ * une fois le telephone deverrouille : un appareil verrouille ne transmet rien de lui-meme.
+ */
+function demarrerCanaux(agent: Agent | null) {
+  if (!agent?.id) return;
+  connectLiveLink(agent.id).catch(() => undefined);
+  resumeTracking(agent.id).catch(() => undefined);
+}
+
 /** Fin de connexion commune (mot de passe seul ou apres la verification MFA). */
 async function finishLogin(result: authApi.LoginResult, set: Setter) {
-  // L'application est reservee aux agents terrain : tout autre role est
-  // refuse avant meme d'ecrire le moindre jeton sur le telephone.
-  if (result.user.role !== ALLOWED_ROLE) {
+  await setSecure('access', result.accessToken);
+  await setSecure('refresh', result.refreshToken);
+
+  // L'application est reservee au travail de terrain : le serveur calcule les droits
+  // reels du compte (roles R01..R17), quel que soit son role historique.
+  let droits: string[] = [];
+  try {
+    droits = (await mesDroits()).droits;
+  } catch {
+    droits = [];
+  }
+  if (!DROITS_MOBILE.some((d) => droits.includes(d))) {
+    await wipeAll();
     set({
       error:
-        "Cette application est reservee aux agents terrain. Utilisez le back-office avec ce compte.",
+        "Ce compte n'a aucun droit de terrain (collecte, recouvrement, tournees). Utilisez le back-office.",
     });
     return;
   }
-
-  await setSecure('access', result.accessToken);
-  await setSecure('refresh', result.refreshToken);
   await setJson('user', result.user);
+  await setJson('droits', droits);
 
   // La fiche agent porte l'identifiant attendu par les endpoints position
   // et transaction ; sans elle, ni tracking ni collecte ne sont possibles.
   let agent: Agent | null = null;
   try {
-    agent = await findMyAgent(result.user.id);
+    agent = await findMyAgent();
   } catch {
     agent = null;
   }
-  if (agent) {
-    await setJson('agentProfile', agent);
-    connectLiveLink(agent.id).catch(() => undefined);
-    resumeTracking(agent.id).catch(() => undefined);
-  }
+  if (agent) await setJson('agentProfile', agent);
+
+  const status: SessionStatus = (await hasPin()) ? 'ready' : 'pinSetup';
+  if (status === 'ready') demarrerCanaux(agent);
 
   set({
     mfaToken: null,
     user: result.user,
     agent,
+    droits,
     error: agent
       ? null
       : "Aucune fiche agent n'est rattachee a ce compte. Contactez votre superviseur.",
-    status: (await hasPin()) ? 'ready' : 'pinSetup',
+    status,
   });
 }
 
@@ -97,6 +118,8 @@ export const useSession = create<SessionState>((set, get) => ({
   status: 'loading',
   user: null,
   agent: null,
+  droits: [],
+  can: (...codes) => codes.some((c) => get().droits.includes(c)),
   lockDelayMin: DEFAULT_LOCK_DELAY_MIN,
   attemptsLeft: MAX_PIN_ATTEMPTS,
   error: null,
@@ -106,9 +129,10 @@ export const useSession = create<SessionState>((set, get) => ({
     // Une session perdue en cours de route (refresh refuse) ramene a la connexion.
     setSessionLostHandler(() => set({ status: 'signedOut', user: null, agent: null }));
 
-    const [user, agent, delay, attempts, pinSet] = await Promise.all([
+    const [user, agent, droits, delay, attempts, pinSet] = await Promise.all([
       getJson<User>('user'),
       getJson<Agent>('agentProfile'),
+      getJson<string[]>('droits'),
       getItem('lockDelay'),
       getAttempts(),
       hasPin(),
@@ -122,18 +146,16 @@ export const useSession = create<SessionState>((set, get) => ({
       return;
     }
 
-    // Le canal reste ouvert meme application verrouillee : un superviseur doit
-    // pouvoir localiser un agent sans que celui-ci deverrouille son telephone.
-    if (agent?.id) {
-      connectLiveLink(agent.id).catch(() => undefined);
-      // Le service de fond survit a la fermeture de l'application, mais le flux
-      // temps reel doit etre rouvert a chaque lancement.
-      resumeTracking(agent.id).catch(() => undefined);
-    }
+    // Les canaux temps reel ne s'ouvrent qu'apres le deverrouillage (voir `unlock`) :
+    // un telephone verrouille ne transmet rien de lui-meme. Le service de fond, lui,
+    // survit a la fermeture de l'application et n'est pas concerne.
+    const pinSetReel = pinSet;
+    if (!pinSetReel) demarrerCanaux(agent ?? null);
 
     set({
       user,
       agent: agent ?? null,
+      droits: droits ?? [],
       lockDelayMin,
       attemptsLeft,
       // Demarrage a froid : le code PIN est systematiquement redemande.
@@ -187,6 +209,7 @@ export const useSession = create<SessionState>((set, get) => ({
     // reinstallation. Un echec reseau n'empeche pas d'utiliser l'application.
     authApi.enregistrerPinServeur(pin).catch(() => undefined);
     await setItem('lockDelay', String(lockDelayMin));
+    demarrerCanaux(get().agent);
     set({ status: 'ready', lockDelayMin, attemptsLeft: MAX_PIN_ATTEMPTS, error: null });
   },
 
@@ -198,6 +221,7 @@ export const useSession = create<SessionState>((set, get) => ({
   unlock: async (pin) => {
     if (await verifyPin(pin)) {
       await resetAttempts();
+      demarrerCanaux(get().agent);
       set({ status: 'ready', attemptsLeft: MAX_PIN_ATTEMPTS, error: null });
       return true;
     }
@@ -229,7 +253,7 @@ export const useSession = create<SessionState>((set, get) => ({
   signOut: async () => {
     await authApi.logout();
     await purge();
-    set({ status: 'signedOut', user: null, agent: null, error: null });
+    set({ status: 'signedOut', user: null, agent: null, droits: [], error: null });
   },
 
   clearError: () => set({ error: null }),

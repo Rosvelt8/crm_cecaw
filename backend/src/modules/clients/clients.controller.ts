@@ -4,6 +4,8 @@ import * as svc from './clients.service';
 import { success, created, noContent } from '../../lib/response';
 import { StatutClient } from '@prisma/client';
 import prisma from '../../lib/prisma';
+import { assertVisible, portee } from '../../lib/portee';
+import * as doublons from './doublons.service';
 
 const baseSchema = z.object({
   type_personne: z.enum(['physique', 'morale']),
@@ -66,12 +68,16 @@ export const list = async (req: Request, res: Response, next: NextFunction) => {
   } catch (e) { return next(e); }
 };
 
+export const stats = async (req: Request, res: Response, next: NextFunction) => {
+  try { return success(res, await svc.stats(req.user!, req.query as Record<string, unknown>)); } catch (e) { return next(e); }
+};
+
 export const getOne = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.getOne(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.getOne(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const synthese = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.synthese(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.synthese(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const create = async (req: Request, res: Response, next: NextFunction) => {
@@ -105,6 +111,7 @@ export const uploadPJ = async (req: Request, res: Response, next: NextFunction) 
     if (!file) return res.status(400).json({ success: false, message: 'Fichier requis' });
     const { intitule } = req.body as { intitule?: string };
     const clientId = parseInt(req.params.id, 10);
+    await assertVisible(req.user!, 'client', clientId);
     const pj = await prisma.pieceJointe.create({
       data: { intitule: intitule ?? file.originalname, nomFichier: file.originalname, typeMime: file.mimetype, taille: file.size, url: `/uploads/${file.filename}`, clientId },
     });
@@ -114,8 +121,40 @@ export const uploadPJ = async (req: Request, res: Response, next: NextFunction) 
 
 export const deletePJ = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    await prisma.pieceJointe.delete({ where: { id: parseInt(req.params.pj_id, 10) } });
+    const clientId = parseInt(req.params.id, 10);
+    await assertVisible(req.user!, 'client', clientId);
+    const { count } = await prisma.pieceJointe.deleteMany({ where: { id: parseInt(req.params.pj_id, 10), clientId } });
+    if (count === 0) return res.status(404).json({ success: false, message: 'Pièce jointe introuvable' });
     return noContent(res);
+  } catch (e) { return next(e); }
+};
+
+// ── Doublons ──────────────────────────────────────────────────────────────
+export const rechercherDoublons = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const q = z.object({
+      nom: z.string().min(1), prenom: z.string().optional(), telephone: z.string().optional(), numero_cni: z.string().optional(), nui: z.string().optional(),
+      date_naissance: z.string().optional(), exclude_id: z.coerce.number().int().optional(), prospects: z.enum(['true', 'false']).optional(),
+    }).parse(req.query);
+    const candidats = await doublons.rechercherDoublons(
+      { nom: q.nom, prenom: q.prenom, telephone: q.telephone, numeroCni: q.numero_cni, nui: q.nui, dateNaissance: q.date_naissance || null },
+      { excludeClientId: q.exclude_id, prospects: q.prospects === 'true' },
+    );
+    return success(res, candidats);
+  } catch (e) { return next(e); }
+};
+
+export const rapportDoublons = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { items, meta } = await doublons.rapportDoublons(await portee(req.user!), req.query as { page?: number; per_page?: number });
+    return success(res, items, 200, meta);
+  } catch (e) { return next(e); }
+};
+
+export const fusionner = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { source_id } = z.object({ source_id: z.coerce.number().int().positive() }).parse(req.body);
+    return success(res, await doublons.fusionner(parseInt(req.params.id, 10), source_id, req.user!));
   } catch (e) { return next(e); }
 };
 
@@ -133,7 +172,7 @@ export const recalculerScores = async (req: Request, res: Response, next: NextFu
 
 // ── Matrice client × produit (Lot 15) ─────────────────────────────────────
 export const getAppetences = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.getAppetences(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.getAppetences(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const recalculerAppetences = async (req: Request, res: Response, next: NextFunction) => {
@@ -156,7 +195,7 @@ const objectifClientUpdateSchema = z.object({
 });
 
 export const listObjectifsClient = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.listObjectifsClient(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.listObjectifsClient(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const creerObjectifClient = async (req: Request, res: Response, next: NextFunction) => {

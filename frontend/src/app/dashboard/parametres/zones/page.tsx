@@ -12,6 +12,24 @@ import { adminService, type ZoneRef } from '@/services/adminService';
 import { agenceService } from '@/services/agenceService';
 import { agentService } from '@/services/agentService';
 import { useCan } from '@/hooks/useCan';
+import EditeurPolygone from '@/components/carte/EditeurPolygone';
+import MiniCarte from '@/components/carte/MiniCarte';
+import { useCouchesCarte } from '@/hooks/useCouchesCarte';
+
+/** Carte de contexte d'une zone en édition : ses clients et son agence, pour tracer le périmètre autour d'eux. */
+function EditeurZone({ zone, onFerme, onEnregistre }: { zone: ZoneRef; onFerme: () => void; onEnregistre: () => Promise<void> }) {
+  const contexte = useCouchesCarte({ types: ['clients', 'agences', 'prospects'], zone_id: zone.id, agence_id: zone.agenceId ?? undefined }, { delai: 0 });
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Périmètre de « {zone.nom} »</CardTitle></CardHeader>
+      <CardContent className="space-y-2">
+        <p className="text-xs text-muted-foreground">Les clients et prospects déjà rattachés à la zone sont affichés : cliquez autour d&apos;eux pour dessiner le périmètre. À l&apos;enregistrement, les zones des clients géolocalisés sont recalculées.</p>
+        <EditeurPolygone geometrie={zone.geometrie ?? null} contexte={contexte.points} onAnnuler={onFerme}
+          onEnregistrer={async (geometrie) => { await adminService.modifierZone(zone.id, { geometrie }); await onEnregistre(); }} />
+      </CardContent>
+    </Card>
+  );
+}
 
 const message = (e: unknown, defaut: string) => (e as { response?: { data?: { message?: string } } })?.response?.data?.message ?? defaut;
 
@@ -30,6 +48,8 @@ export default function ZonesPage() {
   const [agents, setAgents] = useState<AgentOption[]>([]);
   const [form, setForm] = useState(FORM_VIDE);
   const [affectation, setAffectation] = useState<{ zone: ZoneRef; ids: Set<number> } | null>(null);
+  const [perimetre, setPerimetre] = useState<ZoneRef | null>(null);
+  const [carte, setCarte] = useState(false);
   const [chargement, setChargement] = useState(true);
   const [erreur, setErreur] = useState<string | null>(null);
   const [occupe, setOccupe] = useState(false);
@@ -78,7 +98,12 @@ export default function ZonesPage() {
 
   return (
     <div className="space-y-4">
-      <div><h1 className="text-2xl font-bold">Zones et secteurs</h1><p className="text-sm text-muted-foreground">Découpage territorial, rattachement aux agences et affectation des agents.</p></div>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div><h1 className="text-2xl font-bold">Zones et secteurs</h1><p className="text-sm text-muted-foreground">Découpage territorial, périmètres sur la carte, rattachement aux agences et affectation des agents.</p></div>
+        <Button variant="outline" size="sm" onClick={() => setCarte((v) => !v)}>{carte ? 'Masquer la carte' : 'Voir les zones sur la carte'}</Button>
+      </div>
+      {carte && <Card><CardContent className="p-2"><MiniCarte filtres={{ types: ['zones', 'agences'] }} hauteur={420} titre="Périmètres définis" /></CardContent></Card>}
+      {perimetre && <EditeurZone zone={perimetre} onFerme={() => setPerimetre(null)} onEnregistre={async () => { setPerimetre(null); await charger(); }} />}
 
       {peutCreer && (
         <Card>
@@ -114,6 +139,7 @@ export default function ZonesPage() {
                 <td className="px-3 py-2">{z.agents.length === 0 ? '—' : z.agents.map((a) => a.agent.utilisateur ? `${a.agent.utilisateur.prenom} ${a.agent.utilisateur.nom}` : a.agent.matricule).join(', ')}</td>
                 <td className="px-3 py-2 text-right tabular-nums">{z._count.clients}</td><td className="px-3 py-2 text-right tabular-nums">{z._count.prospects}</td>
                 <td className="px-3 py-2 text-right whitespace-nowrap">
+                  {peutModifier && <Button size="sm" variant="ghost" onClick={() => setPerimetre(z)} title="Dessiner ou modifier le périmètre sur la carte">Périmètre{z.geometrie ? ' ✓' : ''}</Button>}
                   {peutModifier && <Button size="sm" variant="ghost" onClick={() => setAffectation({ zone: z, ids: new Set(z.agents.map((a) => a.agent.id)) })}>Agents</Button>}
                   {peutModifier && <Button size="sm" variant="ghost" onClick={() => supprimer(z)}><Trash2 className="h-4 w-4 text-destructive" /></Button>}
                 </td>

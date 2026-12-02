@@ -27,6 +27,11 @@ export const recouvrementApi = {
   validerPlan: (id: number, planId: number) => post(`/recouvrement/${id}/plans/${planId}/valider`),
   escalade: (id: number, b: Q) => post(`/recouvrement/${id}/escalade`, b),
   localiser: (id: number, latitude: number, longitude: number) => put(`/recouvrement/${id}/localisation`, { latitude, longitude }),
+  // Encaissements (remboursement ou avance) depuis le dossier, aperçu avant confirmation, historique.
+  simulerEncaissement: (id: number, b: Q) => post(`/recouvrement/${id}/encaissements?simuler=true`, b),
+  encaisser: (id: number, b: Q) => post(`/recouvrement/${id}/encaissements`, b),
+  historique: (id: number, p: Q) => liste(`/recouvrement/${id}/historique`, p),
+  encaissements: (p: Q) => liste('/recouvrement/encaissements', p) as Promise<{ items: any[]; meta: { page?: number; per_page?: number; total?: number; total_montant?: number } }>,
 };
 
 // ── Tournées et terrain ─────────────────────────────────────────────────────
@@ -56,7 +61,23 @@ export const collecteApi = {
 };
 
 // ── SIG et territoire ───────────────────────────────────────────────────────
+export interface FiltresPoints {
+  types: string[];
+  agence_id?: number; zone_id?: number; agent_id?: number; utilisateur_id?: number; client_id?: number;
+  search?: string; statut?: string; kyc?: 'valide' | 'en_cours' | 'rejete' | 'absent'; retard_min?: number; actif?: boolean;
+  date_debut?: string; date_fin?: string;
+}
+export interface MetaPoints { seuil_actif_min: number; par_type: Record<string, number>; tronques: string[]; agence_id: number | null; niveau: 'global' | 'agence' | 'equipe' | 'propre' }
+
 export const sigApi = {
+  /** Collection GeoJSON unifiée et filtrée (Lot 4) ; `meta` porte le seuil « actif » et les comptes par type. */
+  points: async (f: FiltresPoints) => {
+    const { types, ...reste } = f;
+    const params: Q = { types: types.join(',') };
+    for (const [k, v] of Object.entries(reste)) if (v !== undefined && v !== null && v !== '') params[k] = v;
+    const { data: b } = await apiClient.get('/sig/points', { params });
+    return { collection: b.data as { type: 'FeatureCollection'; features: any[] }, meta: b.meta as MetaPoints };
+  },
   couches: (couches: string[], agence_id?: number) => get('/sig/couches', { couches: couches.join(','), agence_id }),
   analyse: (agence_id?: number) => get('/sig/territoire/analyse', { agence_id }),
   couverture: (agence_id?: number) => get('/sig/territoire/couverture-agences', { agence_id }),
@@ -122,6 +143,33 @@ export const integrationApi = {
   testerWebhook: (id: number) => post(`/integration/webhooks/${id}/test`),
   journal: (p: Q) => liste('/integration/journal-echanges', p),
 };
+
+// ── Synchronisation core banking (Lot 6) ────────────────────────────────────
+export interface ChampDictionnaire { nom: string; type: string; obligatoire: boolean; description: string; exemple: string; valeurs?: string[]; cible: string }
+export interface TableDictionnaire { table: string; libelle: string; modele: string; cle: string; description: string; champs: ChampDictionnaire[] }
+export interface Dictionnaire {
+  ordre_import: string[]; format: Record<string, string>;
+  periodicites_crm: { code: string; libelle: string }[]; correspondances_periodicite: Record<string, string>; tables: TableDictionnaire[];
+}
+export const synchroApi = {
+  dictionnaire: () => get<Dictionnaire>('/synchro/dictionnaire'),
+  templates: () => get<{ table: string; libelle: string; fichier: string; nb_champs: number; cle: string }[]>('/synchro/templates'),
+  /** Chemins à passer à `telecharger()` (fichiers protégés par le jeton). */
+  cheminTemplate: (table: string) => `/synchro/templates/${table}.csv`,
+  cheminDictionnaireCsv: () => '/synchro/dictionnaire.csv',
+  importer: (source: string, table: string, fichier: File) => { const fd = new FormData(); fd.append('source', source); fd.append('table', table); fd.append('fichier', fichier); return post<ImportSynchro>('/synchro/imports', fd); },
+  imports: () => get<ImportSynchro[]>('/synchro/imports'),
+  import: (id: number) => get<ImportSynchro>(`/synchro/imports/${id}`),
+  executer: (dossier?: string) => post('/synchro/executer', dossier ? { dossier } : {}),
+};
+export interface RapportImport {
+  lues: number; importees: number; creees: number; mises_a_jour: number; rattachees: number; rejetees: number;
+  rejets: { ligne: number; id: string | null; raison: string }[]; jointures_manquantes: Record<string, number>; avertissements: Record<string, number>; colonnes_inconnues: string[]; erreur?: string;
+}
+export interface ImportSynchro {
+  id: number; source: string; table: string; fichier: string; statut: 'en_cours' | 'termine' | 'echec';
+  lignesLues: number; lignesImportees: number; lignesRejetees: number; rapport?: RapportImport | null; createdAt: string; termineAt: string | null; lancePar?: { prenom: string; nom: string } | null;
+}
 
 // ── Comptabilité ────────────────────────────────────────────────────────────
 export const comptaApi = {

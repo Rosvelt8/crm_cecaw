@@ -3,6 +3,7 @@ import { createLog } from '../../lib/logger';
 import { JwtPayload } from '../../middleware/auth';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
 import { StatutObjectif } from '@prisma/client';
+import { assertVisible, portee, whereObjectifs } from '../../lib/portee';
 
 export function calcStatut(cible: number, realise: number, dateFin: Date): StatutObjectif {
   if (realise >= cible * 1.1) return 'depasse';
@@ -22,14 +23,10 @@ const include = {
 
 export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   const { skip, take, page, perPage } = parsePagination(query);
-  const where: Record<string, unknown> = {};
+  const p = await portee(actor);
+  const where: Record<string, unknown> = { AND: [whereObjectifs(p)] };
 
-  if (actor.role === 'agent') {
-    // Agent sees only their own objectives
-    const agentRec = await prisma.agent.findFirst({ where: { utilisateurId: actor.sub } });
-    if (agentRec) where.agents = { some: { agentId: agentRec.id } };
-    else where.id = -1; // No results
-  } else {
+  if (p.niveau !== 'propre') {
     if (query.equipe_id) where.equipeId = parseInt(query.equipe_id as string, 10);
     if (query.agent_id) where.agents = { some: { agentId: parseInt(query.agent_id as string, 10) } };
   }
@@ -58,7 +55,8 @@ export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   };
 }
 
-export async function getOne(id: number) {
+export async function getOne(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'objectif', id);
   return prisma.objectif.findUniqueOrThrow({ where: { id }, include });
 }
 

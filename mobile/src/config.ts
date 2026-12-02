@@ -44,8 +44,12 @@ export const API_URL: string = __DEV__
   ? inferredApiUrl() ?? CONFIGUREE ?? REPLI
   : CONFIGUREE ?? REPLI;
 
-/** Seul ce role peut se connecter : l'application est reservee aux agents terrain. */
-export const ALLOWED_ROLE = 'agent';
+/**
+ * L'application est reservee au travail de terrain : un compte doit detenir au moins
+ * un de ces droits (collecte, recouvrement, tournees ou suivi GPS), quel que soit son
+ * role historique. Les droits sont ceux calcules par le serveur (`GET /rbac/me`).
+ */
+export const DROITS_MOBILE = ['collecte:EXECUTE', 'recouvrement:EXECUTE', 'tournees:EXECUTE', 'tracking:EXECUTE'] as const;
 
 /** Delais de verrouillage automatique proposes a l'agent, en minutes. */
 export const LOCK_DELAY_CHOICES = [1, 2, 5, 15] as const;

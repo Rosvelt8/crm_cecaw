@@ -1,6 +1,8 @@
 import prisma from '../../lib/prisma';
 import { createLog } from '../../lib/logger';
 import { JwtPayload } from '../../middleware/auth';
+import { Prisma } from '@prisma/client';
+import { assertVisible, portee, whereEquipes } from '../../lib/portee';
 
 const include = {
   agence: { select: { id: true, nom: true } },
@@ -9,9 +11,8 @@ const include = {
 } as const;
 
 export async function list(actor: JwtPayload, agenceId?: string) {
-  // Un non-admin ne voit que les équipes de sa propre agence.
-  const scopedAgenceId = actor.role !== 'admin' && actor.agenceId ? actor.agenceId : (agenceId ? parseInt(agenceId, 10) : undefined);
-  const where = scopedAgenceId ? { agenceId: scopedAgenceId } : {};
+  const p = await portee(actor);
+  const where: Prisma.EquipeWhereInput = { ...whereEquipes(p), ...(agenceId && p.niveau === 'global' ? { agenceId: parseInt(agenceId, 10) } : {}) };
   const items = await prisma.equipe.findMany({ where, include, orderBy: { nom: 'asc' } });
   return items.map((e) => ({
     id: e.id, nom: e.nom, agence: e.agence, responsable: e.responsable,
@@ -19,7 +20,8 @@ export async function list(actor: JwtPayload, agenceId?: string) {
   }));
 }
 
-export async function getOne(id: number) {
+export async function getOne(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'equipe', id);
   return prisma.equipe.findUniqueOrThrow({
     where: { id },
     include: {

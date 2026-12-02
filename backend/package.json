@@ -14,7 +14,12 @@
     "db:studio": "prisma studio",
     "db:backup": "ts-node scripts/sauvegarde.ts",
     "db:restore": "ts-node scripts/restauration.ts",
-    "db:reset": "prisma migrate reset --force && ts-node prisma/seed.ts"
+    "db:reset": "prisma migrate reset --force && ts-node prisma/seed.ts",
+    "roles:backfill": "ts-node scripts/assigner-roles-existants.ts",
+    "roles:verifier": "ts-node scripts/verif-droits-roles.ts",
+    "clients:fusionner-doublons": "ts-node scripts/fusionner-doublons-conversion.ts",
+    "audit:permissions": "ts-node scripts/audit-permissions.ts",
+    "verif:routes": "ts-node scripts/verif-routes.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.12.0",

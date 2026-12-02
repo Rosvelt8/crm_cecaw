@@ -35,6 +35,10 @@ export interface AuthPerms {
    * RBAC sans vérifier d'abord le module backend concerné.
    */
   isAgent: boolean;
+  /** Périmètre des données calculé par le serveur. */
+  niveau: 'global' | 'agence' | 'equipe' | 'propre';
+  /** Fiche agent rattachée au compte (objectifs, collecte), sinon null. */
+  agentId: number | null;
   /** true une fois les droits RBAC chargés : à vérifier avant d'interpréter les drapeaux ci-dessous. */
   loaded: boolean;
   /** Au moins un écran du module Paramètres est accessible (droits réels, pas le rôle historique). */
@@ -50,7 +54,7 @@ export interface AuthPerms {
 export function useAuth(): AuthPerms {
   const user = useAuthStore((s) => s.user);
   const isAuthStore = useAuthStore((s) => s.is_authenticated);
-  const { droits, loaded, charger } = usePermissionsStore();
+  const { droits, loaded, charger, niveau, agentId } = usePermissionsStore();
 
   useEffect(() => {
     if (isAuthStore && !loaded) void charger();
@@ -66,18 +70,22 @@ export function useAuth(): AuthPerms {
         : (user?.role as any)?.slug ?? '';
 
     const storageRole = SLUG_TO_ROLE[slug] ?? 'agent';
-    const isAgent = storageRole === 'agent';
+    // Portée « propre » (commercial, collecteur, recouvreur) : calculée par le serveur à partir des rôles
+    // réellement exercés. Tant que les droits ne sont pas chargés, le rôle historique sert de repli.
+    const isAgent = loaded ? niveau === 'propre' : storageRole === 'agent';
     const can = (...codes: string[]) => codes.some((c) => droits.has(c));
 
     return {
       utilisateurId,
       storageRole,
       isAgent,
+      niveau,
+      agentId,
       loaded,
       canAccessParametres: can(...DROITS_PARAMETRES),
       canResetUserPassword: can('socle:EXECUTE'),
       canAccessLogs: can('socle:VIEW', 'socle:AUDIT', 'conformite:AUDIT'),
       canAccessStats: can('analytique:EXPORT'),
     };
-  }, [user, droits, loaded]);
+  }, [user, droits, loaded, niveau, agentId]);
 }

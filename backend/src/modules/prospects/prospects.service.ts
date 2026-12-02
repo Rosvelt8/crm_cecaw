@@ -1,12 +1,17 @@
 import prisma from '../../lib/prisma';
-import { parseMontant } from '../../lib/montants';
+import { parseMontant, zoneDuPoint } from '../../lib/montants';
 import { createLog } from '../../lib/logger';
 import { JwtPayload } from '../../middleware/auth';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
 import { getResponsableEquipeIds } from '../../lib/teamScope';
-import { StatutProspect } from '@prisma/client';
+import { Prospect, StatutProspect } from '@prisma/client';
 import { sendBienvenueClient } from '../../lib/mailer';
 import { ErreurMetier } from '../../lib/rbac';
+import * as clients from '../clients/clients.service';
+import { controlerAvantCreation } from '../clients/doublons.service';
+import { normaliserTelephone } from '../../lib/sms';
+import { Prisma } from '@prisma/client';
+import { assertVisible, portee, whereProspects } from '../../lib/portee';
 
 const TRANSITIONS: Record<StatutProspect, StatutProspect[]> = {
   nouveau: ['contacte', 'interesse', 'negocie', 'converti', 'perdu'],
@@ -23,23 +28,21 @@ const include = {
   _count: { select: { piecesJointes: true } },
 } as const;
 
-export async function agenceFilter(actor: JwtPayload) {
-  if (actor.role === 'admin') return {};
-  if (actor.role === 'agent') return { commercialId: actor.sub };
-  if (actor.role === 'backoffice') {
-    const equipeIds = await getResponsableEquipeIds(actor.sub);
-    if (equipeIds.length === 0) return { id: -1 };
-    return { commercial: { equipeId: { in: equipeIds } } };
-  }
-  return { commercial: { agenceId: actor.agenceId } };
+export async function agenceFilter(actor: JwtPayload): Promise<Prisma.ProspectWhereInput> {
+  return whereProspects(await portee(actor));
 }
 
 export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   const { skip, take, page, perPage } = parsePagination(query);
-  const where: Record<string, unknown> = { ...(await agenceFilter(actor)) };
+  const p = await portee(actor);
+  const where: Record<string, unknown> = { ...whereProspects(p) };
+  if (query.agence_id && p.niveau === 'global') where.commercial = { agenceId: parseInt(query.agence_id as string, 10) };
 
-  if (query.statut) where.statut = query.statut;
+  // `en_cours` = pipeline actif (ni converti ni perdu), le filtre par défaut de l'écran Prospects.
+  if (query.statut === 'en_cours') where.statut = { notIn: ['converti', 'perdu'] };
+  else if (query.statut) where.statut = query.statut;
   if (query.commercial_id) where.commercialId = parseInt(query.commercial_id as string, 10);
+  if (query.zone_id) where.zoneId = parseInt(query.zone_id as string, 10);
   if (query.produit_interet_id) where.produitInteretId = parseInt(query.produit_interet_id as string, 10);
   if (query.search) {
     where.OR = [
@@ -56,13 +59,14 @@ export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   }
 
   const [items, total] = await Promise.all([
-    prisma.prospect.findMany({ where, include, skip, take, orderBy: { createdAt: 'desc' } }),
+    prisma.prospect.findMany({ where, include, skip, take, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }),
     prisma.prospect.count({ where }),
   ]);
   return { items: items.map((p) => ({ ...p, nb_pieces_jointes: p._count.piecesJointes })), meta: paginationMeta(page, perPage, total) };
 }
 
-export async function getOne(id: number) {
+export async function getOne(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'prospect', id);
   return prisma.prospect.findUniqueOrThrow({
     where: { id },
     include: {
@@ -85,6 +89,11 @@ async function campagneOrigine(valeur: unknown): Promise<number | null> {
 
 export async function create(data: Record<string, unknown>, actor: JwtPayload) {
   const campagneId = await campagneOrigine(data.campagne_id);
+  // Une personne déjà cliente ou déjà prospectée (même téléphone, pièce ou NUI) ne se ressaisit pas.
+  const candidats = await controlerAvantCreation({
+    nom: data.nom as string, prenom: data.prenom as string | undefined, telephone: data.telephone as string,
+    numeroCni: data.numero_cni as string | undefined, nui: data.nui as string | undefined, dateNaissance: (data.date_naissance as string) || null,
+  }, { prospects: true });
   const p = await prisma.prospect.create({
     data: {
       typePersonne: (data.type_personne as never) ?? 'physique',
@@ -101,6 +110,7 @@ export async function create(data: Record<string, unknown>, actor: JwtPayload) {
       rccm: data.rccm as string | undefined,
       capitalSocial: data.capital_social as string | undefined,
       telephone: data.telephone as string,
+      telephoneNormalise: normaliserTelephone(data.telephone as string),
       telephoneSecondaire: data.telephone_secondaire as string | undefined,
       email: data.email as string | undefined,
       adresse: data.adresse as string | undefined,
@@ -122,6 +132,11 @@ export async function create(data: Record<string, unknown>, actor: JwtPayload) {
       notes: data.notes as string | undefined,
       latitude: data.latitude ? parseFloat(data.latitude as string) : null,
       longitude: data.longitude ? parseFloat(data.longitude as string) : null,
+      // Zone déduite du point dès la création (et non au prochain redémarrage), comme pour un client.
+      zoneId: await zoneDuPoint(data.latitude ? parseFloat(data.latitude as string) : null, data.longitude ? parseFloat(data.longitude as string) : null),
+      marcheId: (data.marche_id as number | null) ?? undefined,
+      secteurId: (data.secteur_id as number | null) ?? undefined,
+      metierId: (data.metier_id as number | null) ?? undefined,
       campagneId,
     },
     include,
@@ -129,10 +144,11 @@ export async function create(data: Record<string, unknown>, actor: JwtPayload) {
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'marketing', action: 'CREATE_PROSPECT', entiteType: 'prospect', entiteId: p.id, description: `Création du prospect ${p.prenom} ${p.nom}`, impact: '+1 prospect' });
   // Contrôle de sanctions OFAC en arrière-plan : ne retarde ni ne fait jamais échouer la création. Import différé (cycle de modules).
   void import('../screening/ofacScreening.service').then((m) => m.lancerAutomatique({ prospect_id: p.id }));
-  return p;
+  return { ...p, doublons_potentiels: candidats };
 }
 
 export async function update(id: number, data: Record<string, unknown>, actor: JwtPayload) {
+  await assertVisible(actor, 'prospect', id);
   // Ne revalide que si l'attribution change : une campagne annulée après coup ne doit pas bloquer
   // la modification d'autres champs du prospect.
   const actuelle = data.campagne_id !== undefined ? (await prisma.prospect.findUnique({ where: { id }, select: { campagneId: true } }))?.campagneId ?? null : null;
@@ -151,11 +167,15 @@ export async function update(id: number, data: Record<string, unknown>, actor: J
       ...(data.nationalite !== undefined && { nationalite: data.nationalite as string }),
       ...(data.numero_cni !== undefined && { numeroCni: data.numero_cni as string }),
       ...(data.nui !== undefined && { nui: data.nui as string }),
+      ...(data.marche_id !== undefined && { marcheId: data.marche_id as number | null }),
+      ...(data.secteur_id !== undefined && { secteurId: data.secteur_id as number | null }),
+      ...(data.metier_id !== undefined && { metierId: data.metier_id as number | null }),
+      ...(data.latitude !== undefined && data.longitude !== undefined && { zoneId: await zoneDuPoint(Number(data.latitude), Number(data.longitude)) }),
       ...(data.forme_juridique !== undefined && { formeJuridique: data.forme_juridique as string }),
       ...(data.sigle !== undefined && { sigle: data.sigle as string }),
       ...(data.rccm !== undefined && { rccm: data.rccm as string }),
       ...(data.capital_social !== undefined && { capitalSocial: data.capital_social as string }),
-      ...(data.telephone !== undefined && { telephone: data.telephone as string }),
+      ...(data.telephone !== undefined && { telephone: data.telephone as string, telephoneNormalise: normaliserTelephone(data.telephone as string) }),
       ...(data.telephone_secondaire !== undefined && { telephoneSecondaire: data.telephone_secondaire as string }),
       ...(data.email !== undefined && { email: data.email as string }),
       ...(data.adresse !== undefined && { adresse: data.adresse as string }),
@@ -164,7 +184,6 @@ export async function update(id: number, data: Record<string, unknown>, actor: J
       ...(data.profession !== undefined && { profession: data.profession as string }),
       ...(data.situation_familiale !== undefined && { situationFamiliale: ((data.situation_familiale as string) || 'VIDE') as never }),
       ...(data.nombre_enfants !== undefined && { nombreEnfants: data.nombre_enfants as number }),
-      ...(data.statut !== undefined && { statut: data.statut as StatutProspect }),
       ...(data.produit_interet_id !== undefined && { produitInteretId: data.produit_interet_id as number | null }),
       ...(data.commercial_id !== undefined && { commercialId: data.commercial_id as number }),
       ...(data.notes !== undefined && { notes: data.notes as string }),
@@ -177,55 +196,98 @@ export async function update(id: number, data: Record<string, unknown>, actor: J
   return p;
 }
 
-export async function updateStatut(id: number, statut: StatutProspect, actor: JwtPayload) {
+/**
+ * Convertit le prospect en client. Seule voie de conversion : la fiche client est créée par
+ * `clients.service.create` (contrôle de sanctions, zone, journal), puis les pièces, dossiers KYC,
+ * interactions et vérifications déjà saisis sur le prospect sont rattachés au client.
+ * `surcharges` (clés snake_case du schéma client) complète ou remplace les données du prospect.
+ */
+async function convertir(current: Prospect, actor: JwtPayload, surcharges: Record<string, unknown>) {
+  const deja = await prisma.client.findFirst({ where: { prospectId: current.id }, select: { id: true } });
+  if (deja) throw new ErreurMetier(`Ce prospect a déjà été converti (client n°${deja.id}).`, 409);
+
+  const valeur = <T>(cle: string, defaut: T): T => (surcharges[cle] !== undefined && surcharges[cle] !== '' ? (surcharges[cle] as T) : defaut);
+  const donnees: Record<string, unknown> = {
+    prospect_id: current.id,
+    type_personne: valeur('type_personne', current.typePersonne),
+    nom: valeur('nom', current.nom), prenom: valeur('prenom', current.prenom ?? undefined),
+    genre: valeur('genre', current.genre === 'VIDE' ? '' : current.genre),
+    date_naissance: valeur('date_naissance', current.dateNaissance?.toISOString() ?? undefined),
+    lieu_naissance: valeur('lieu_naissance', current.lieuNaissance ?? undefined),
+    nationalite: valeur('nationalite', current.nationalite ?? undefined),
+    numero_cni: valeur('numero_cni', current.numeroCni ?? undefined), nui: valeur('nui', current.nui ?? undefined),
+    forme_juridique: valeur('forme_juridique', current.formeJuridique ?? undefined), sigle: valeur('sigle', current.sigle ?? undefined),
+    rccm: valeur('rccm', current.rccm ?? undefined), capital_social: valeur('capital_social', current.capitalSocial ?? undefined),
+    telephone: valeur('telephone', current.telephone),
+    telephone_secondaire: valeur('telephone_secondaire', current.telephoneSecondaire ?? undefined),
+    email: valeur('email', current.email ?? undefined), adresse: valeur('adresse', current.adresse ?? undefined),
+    quartier: valeur('quartier', current.quartier ?? undefined), ville: valeur('ville', current.ville ?? undefined),
+    profession: valeur('profession', current.profession ?? undefined), employeur: valeur('employeur', current.employeur ?? undefined),
+    secteur_activite: valeur('secteur_activite', current.secteurActivite ?? undefined),
+    revenu_mensuel: valeur('revenu_mensuel', current.revenuMensuel ?? undefined),
+    situation_familiale: valeur('situation_familiale', current.situationFamiliale === 'VIDE' ? '' : current.situationFamiliale),
+    nombre_enfants: valeur('nombre_enfants', current.nombreEnfants),
+    referent_nom: valeur('referent_nom', current.referentNom ?? undefined),
+    referent_telephone: valeur('referent_telephone', current.referentTelephone ?? undefined),
+    referent_relation: valeur('referent_relation', current.referentRelation ?? undefined),
+    latitude: valeur('latitude', current.latitude != null ? Number(current.latitude) : undefined),
+    longitude: valeur('longitude', current.longitude != null ? Number(current.longitude) : undefined),
+    agence_id: valeur('agence_id', actor.agenceId ?? 1),
+    commercial_id: valeur('commercial_id', current.commercialId),
+    statut: valeur('statut', 'actif'),
+    notes: valeur('notes', current.notes ?? undefined),
+    marche_id: valeur('marche_id', current.marcheId ?? undefined),
+    secteur_id: valeur('secteur_id', current.secteurId ?? undefined),
+    metier_id: valeur('metier_id', current.metierId ?? undefined),
+  };
+  const client = await clients.create(donnees, actor);
+
+  const vers = { where: { prospectId: current.id }, data: { clientId: client.id, prospectId: null } };
+  await prisma.$transaction([
+    prisma.pieceJointe.updateMany(vers),
+    prisma.dossierKyc.updateMany(vers),
+    prisma.interaction.updateMany(vers),
+    prisma.screeningVerification.updateMany(vers),
+  ]);
+
+  await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'marketing', action: 'CONVERT_PROSPECT', entiteType: 'prospect', entiteId: current.id, description: `Conversion du prospect ${current.prenom} ${current.nom} en client n°${client.id}`, impact: '+1 client' });
+  if (client.email) {
+    const agence = await prisma.agence.findUnique({ where: { id: client.agenceId }, select: { nom: true } });
+    sendBienvenueClient({ to: client.email, prenom: client.prenom ?? '', nom: client.nom, agence: agence?.nom ?? 'CECAW' }).catch(() => {});
+  }
+  return client;
+}
+
+export async function updateStatut(id: number, statut: StatutProspect, actor: JwtPayload, surcharges: Record<string, unknown> = {}) {
+  await assertVisible(actor, 'prospect', id);
   const current = await prisma.prospect.findUniqueOrThrow({ where: { id } });
   const allowed = TRANSITIONS[current.statut];
-  if (!allowed.includes(statut)) throw Object.assign(new Error(`Transition ${current.statut} → ${statut} non autorisée`), { status: 422 });
+  if (!allowed.includes(statut)) throw new ErreurMetier(`Transition ${current.statut} → ${statut} non autorisée`, 422);
+
+  // Le client est créé avant le changement de statut : un échec laisse le prospect convertible.
+  const client = statut === 'converti' ? await convertir(current, actor, surcharges) : null;
 
   const p = await prisma.prospect.update({ where: { id }, data: { statut }, include });
-
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'marketing', action: 'STATUT_PROSPECT', entiteType: 'prospect', entiteId: id, description: `Statut prospect ${p.prenom} ${p.nom} → ${statut}` });
 
-  if (statut === 'converti') {
-    const client = await prisma.client.create({
-      data: {
-        prospectId: id,
-        typePersonne: current.typePersonne,
-        nom: current.nom, prenom: current.prenom,
-        genre: current.genre, dateNaissance: current.dateNaissance,
-        lieuNaissance: current.lieuNaissance, nationalite: current.nationalite,
-        numeroCni: current.numeroCni, nui: current.nui,
-        formeJuridique: current.formeJuridique, sigle: current.sigle,
-        rccm: current.rccm, capitalSocial: current.capitalSocial,
-        telephone: current.telephone,
-        telephoneSecondaire: current.telephoneSecondaire,
-        email: current.email ?? '', adresse: current.adresse ?? '',
-        quartier: current.quartier, ville: current.ville,
-        profession: current.profession, employeur: current.employeur,
-        secteurActivite: current.secteurActivite, revenuMensuel: current.revenuMensuel, revenusMensuels: current.revenusMensuels, zoneId: current.zoneId,
-        situationFamiliale: current.situationFamiliale,
-        nombreEnfants: current.nombreEnfants,
-        referentNom: current.referentNom, referentTelephone: current.referentTelephone,
-        referentRelation: current.referentRelation,
-        latitude: current.latitude, longitude: current.longitude,
-        agenceId: actor.agenceId ?? 1,
-        commercialId: current.commercialId,
-        statut: 'actif', notes: current.notes,
-      },
-    });
-    await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'marketing', action: 'CONVERT_PROSPECT', entiteType: 'prospect', entiteId: id, description: `Conversion du prospect ${current.prenom} ${current.nom} en client`, impact: '+1 client' });
-    if (current.email) {
-      const agence = await prisma.agence.findUnique({ where: { id: actor.agenceId ?? 1 }, select: { nom: true } });
-      sendBienvenueClient({ to: current.email, prenom: current.prenom ?? '', nom: current.nom, agence: agence?.nom ?? 'CECAW' }).catch(() => {});
-    }
-    return { prospect: p, client_cree: client };
-  }
-
-  return { prospect: p };
+  return client ? { prospect: p, client_cree: client } : { prospect: p };
 }
 
 export async function remove(id: number, actor: JwtPayload) {
+  await assertVisible(actor, 'prospect', id);
   const p = await prisma.prospect.findUniqueOrThrow({ where: { id } });
   await prisma.prospect.delete({ where: { id } });
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'marketing', action: 'DELETE_PROSPECT', entiteType: 'prospect', entiteId: id, description: `Suppression du prospect ${p.prenom} ${p.nom}` });
+}
+
+/** Compteurs par statut dans le périmètre (mêmes filtres d'agence que la liste). */
+export async function stats(actor: JwtPayload, query: Record<string, unknown>) {
+  const p = await portee(actor);
+  const where: Record<string, unknown> = { ...whereProspects(p) };
+  if (query.agence_id && p.niveau === 'global') where.commercial = { agenceId: parseInt(query.agence_id as string, 10) };
+  if (query.commercial_id) where.commercialId = parseInt(query.commercial_id as string, 10);
+  if (query.zone_id) where.zoneId = parseInt(query.zone_id as string, 10);
+  const lignes = await prisma.prospect.groupBy({ by: ['statut'], where: where as never, _count: { _all: true } });
+  const par_statut = Object.fromEntries(lignes.map((l) => [l.statut, l._count._all]));
+  return { total: lignes.reduce((s, l) => s + l._count._all, 0), par_statut };
 }

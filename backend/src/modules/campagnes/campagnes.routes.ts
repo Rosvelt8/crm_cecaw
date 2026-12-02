@@ -31,7 +31,7 @@ router.post('/apercu-cibles', can(...VOIR), wrap(async (req, res) => success(res
 /** Personnel actif sélectionnable dans l'équipe d'une campagne (sans exiger l'administration des comptes). */
 router.get('/personnel', can(...GERER), wrap(async (req, res) => success(res, await svc.personnel(String(req.query.search ?? '')))));
 
-router.get('/', can(...VOIR), wrap(async (req, res) => success(res, await svc.lister(req.query as Record<string, unknown>))));
+router.get('/', can(...VOIR), wrap(async (req, res) => success(res, await svc.lister(req.query as Record<string, unknown>, req.user!))));
 router.post('/', can(...GERER), wrap(async (req, res) => created(res, await svc.creer(req.user!, svc.campagneSchema.parse(req.body)))));
 router.get('/:id', can(...VOIR), wrap(async (req, res) => success(res, await svc.obtenir(pid(req)))));
 router.put('/:id', can(...GERER), wrap(async (req, res) => success(res, await svc.modifier(req.user!, pid(req), svc.campagneSchema.partial().parse(req.body)))));

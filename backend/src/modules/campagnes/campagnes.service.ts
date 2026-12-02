@@ -5,9 +5,11 @@ import { createLog } from '../../lib/logger';
 import { ErreurMetier } from '../../lib/rbac';
 import { rendreGabarit } from '../../lib/notifier';
 import { mettreEnFileSms } from '../../lib/sms';
+import { envoyerEmailClient } from '../../lib/mailer';
 import { arrondi } from '../../lib/finance/grilleAnalyse';
 import { criteresCibleSchema, resoudreCiblesClient, type CriteresCible } from '../../lib/cibleClient';
 import type { JwtPayload } from '../../middleware/auth';
+import { portee, whereCampagnes } from '../../lib/portee';
 
 /**
  * Module Campagnes marketing : fiche de campagne (dates, description, budget, responsable),
@@ -90,8 +92,8 @@ export const includeListe = {
 const log = (actor: JwtPayload, action: string, id: number, description: string) =>
   createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'marketing', action, entiteType: 'campagne', entiteId: id, description });
 
-export async function lister(q: Record<string, unknown>) {
-  const where: Prisma.CampagneWhereInput = {};
+export async function lister(q: Record<string, unknown>, actor?: JwtPayload) {
+  const where: Prisma.CampagneWhereInput = actor ? { ...whereCampagnes(await portee(actor)) } : {};
   if (q.statut) where.statut = q.statut as never;
   if (q.type) where.type = q.type as never;
   if (q.agence_id) where.agenceId = parseInt(String(q.agence_id), 10);
@@ -210,17 +212,19 @@ export async function lancer(actor: JwtPayload, id: number) {
   if (campagne.canal) {
     const aTraiter = await prisma.campagneCible.findMany({
       where: { campagneId: id, statut: 'ciblee' },
-      include: { client: { select: { nom: true, prenom: true, telephone: true } }, prospect: { select: { nom: true, prenom: true, telephone: true } } },
+      include: { client: { select: { nom: true, prenom: true, telephone: true, email: true } }, prospect: { select: { nom: true, prenom: true, telephone: true, email: true } } },
     });
     for (const cible of aTraiter) {
       const personne = cible.client ?? cible.prospect;
+      const message = rendreGabarit(campagne.message ?? '', { prenom: personne?.prenom ?? '', nom: personne?.nom ?? '' });
       if (campagne.canal === 'email') {
-        // email : aucun envoi tant que le canal n'est pas construit (hors périmètre des Lots 9-14).
-        await prisma.campagneCible.update({ where: { id: cible.id }, data: { statut: 'en_attente_canal' } });
-        enAttenteCanal++;
+        // Courriel (Lot 7) : envoyé si la personne a une adresse ; sans SMTP, l'envoi est simulé et tracé dans le journal des échanges.
+        if (!personne?.email) { await prisma.campagneCible.update({ where: { id: cible.id }, data: { statut: 'echec' } }); echecs++; continue; }
+        const r = await envoyerEmailClient({ to: personne.email, sujet: campagne.nom, texte: message });
+        await prisma.campagneCible.update({ where: { id: cible.id }, data: { statut: r.ok ? 'mise_en_file' : 'echec', envoyeAt: r.ok ? new Date() : null } });
+        if (r.ok) misesEnFile++; else echecs++;
         continue;
       }
-      const message = rendreGabarit(campagne.message ?? '', { prenom: personne?.prenom ?? '', nom: personne?.nom ?? '' });
       const envoye = personne ? await mettreEnFileSms({ telephone: personne.telephone, message, entiteType: 'campagne', entiteId: id, canal: campagne.canal }) : null;
       await prisma.campagneCible.update({ where: { id: cible.id }, data: { statut: envoye ? 'mise_en_file' : 'echec', envoyeAt: envoye ? new Date() : null } });
       if (envoye) misesEnFile++; else echecs++;

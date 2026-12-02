@@ -22,11 +22,11 @@ const transactionSchema = z.object({
 });
 
 export const listByClient = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.listByClient(parseInt(req.params.client_id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.listByClient(parseInt(req.params.client_id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const getOne = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.getOne(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.getOne(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const create = async (req: Request, res: Response, next: NextFunction) => {
@@ -51,12 +51,12 @@ export const definirObjectifEpargne = async (req: Request, res: Response, next: 
 };
 
 export const analyseEpargne = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.analyseEpargne(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.analyseEpargne(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const listTransactions = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { items, meta } = await svc.listTransactions(parseInt(req.params.compte_id, 10), req.query as Record<string, unknown>);
+    const { items, meta } = await svc.listTransactions(parseInt(req.params.compte_id, 10), req.query as Record<string, unknown>, req.user!);
     return success(res, items, 200, meta);
   } catch (e) { return next(e); }
 };

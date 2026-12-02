@@ -1,4 +1,14 @@
 import apiClient from '@/lib/axios';
+
+export interface CandidatDoublon {
+  entite: 'client' | 'prospect';
+  id: number; nom: string; prenom: string | null; telephone: string; numeroCni: string | null; agenceId?: number;
+  score: number; motifs: string[]; exact: boolean;
+}
+export interface GroupeDoublons {
+  cle: string; motif: 'telephone' | 'cni' | 'nui'; ids: number[];
+  clients: { id: number; nom: string; prenom: string | null; telephone: string; numeroCni: string | null; nui: string | null; dateNaissance: string | null; agenceId: number; createdAt: string; _count: { comptes: number; demandesCredit: number } }[];
+}
 import { fetchAllPages } from '@/lib/fetchAll';
 import type { FilterParams } from '@/types/api';
 
@@ -21,6 +31,12 @@ export const clientService = {
 
   /** Toutes les pages agrégées — le backend plafonne `per_page` à 100. */
   getAllClients: async (params: FilterParams = {}) => fetchAllPages(clientService.getClients, params),
+
+  /** Compteurs par statut dans le périmètre de l'utilisateur (filtres de liste acceptés). */
+  getStats: async (params: FilterParams = {}) => {
+    const { data: body } = await apiClient.get('/clients/stats', { params: buildParams(params) });
+    return body.data as { total: number; par_statut: Record<string, number> };
+  },
 
   getClient: async (id: number | string) => {
     const { data: body } = await apiClient.get(`/clients/${id}`);
@@ -56,18 +72,32 @@ export const clientService = {
     return body.data;
   },
 
+  // ── Doublons ──────────────────────────────────────────────────────────────
+  rechercherDoublons: async (params: { nom: string; prenom?: string; telephone?: string; numero_cni?: string; nui?: string; date_naissance?: string; exclude_id?: number; prospects?: boolean }) => {
+    const { data: body } = await apiClient.get('/clients/doublons', { params: { ...params, prospects: params.prospects ? 'true' : undefined } });
+    return (body.data ?? []) as CandidatDoublon[];
+  },
+  rapportDoublons: async (params: { page?: number; per_page?: number } = {}) => {
+    const { data: body } = await apiClient.get('/clients/doublons/rapport', { params });
+    return { data: (body.data ?? []) as GroupeDoublons[], meta: body.meta };
+  },
+  fusionner: async (cibleId: number | string, sourceId: number) => {
+    const { data: body } = await apiClient.post(`/clients/${cibleId}/fusionner`, { source_id: sourceId });
+    return body.data;
+  },
+
   uploadPJ: async (id: number | string, file: File, intitule?: string) => {
     const form = new FormData();
-    form.append('file', file);
+    form.append('fichier', file);
     if (intitule) form.append('intitule', intitule);
-    const { data: body } = await apiClient.post(`/clients/${id}/pj`, form, {
+    const { data: body } = await apiClient.post(`/clients/${id}/pieces-jointes`, form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return body.data;
   },
 
   deletePJ: async (clientId: number | string, pjId: number | string) => {
-    await apiClient.delete(`/clients/${clientId}/pj/${pjId}`);
+    await apiClient.delete(`/clients/${clientId}/pieces-jointes/${pjId}`);
   },
 
   // ── Synthèse 360° (compléments stratégiques, points 11-12) ────────────────

@@ -140,6 +140,9 @@ export interface Client {
   commercialId: number | null;
   latitude?: string | number | null;
   longitude?: string | number | null;
+  /** Lieu d'activité (boutique, étal, atelier), distinct du domicile. */
+  latitudeActivite?: string | number | null;
+  longitudeActivite?: string | number | null;
   notes: string | null;
   nb_comptes?: number;
 }
@@ -178,6 +181,13 @@ export interface QueuedPosition {
   latitude: number;
   longitude: number;
   at: string;
+}
+
+/** Transaction refusee par le serveur au rejeu : conservee avec son motif pour information de l'agent. */
+export interface QueuedTransactionRefusee extends QueuedTransaction {
+  message: string;
+  statut: number;
+  refuseeLe: string;
 }
 
 /** Transaction mise en file quand le reseau manque. */
@@ -231,7 +241,54 @@ export type OperationTerrain =
   | { uid: string; kind: 'terminer'; tourneeId: number }
   | { uid: string; kind: 'arrivee'; visiteId: number; latitude: number; longitude: number; effectueLe: string }
   | { uid: string; kind: 'photo'; visiteId: number; uri: string; latitude?: number; longitude?: number; prisLe: string }
-  | { uid: string; kind: 'cloture'; visiteId: number; corps: CorpsCloture };
+  | { uid: string; kind: 'cloture'; visiteId: number; corps: CorpsCloture }
+  | { uid: string; kind: 'encaissement'; dossierId: number; corps: CorpsEncaissement };
+
+/** Encaissement sur un dossier de recouvrement : remboursement (echu + echeance courante) ou avance. */
+export interface CorpsEncaissement {
+  montant: number;
+  mode: 'especes' | 'virement' | 'cheque';
+  type: 'echeance' | 'avance';
+  imputer_surplus_en_avance?: boolean;
+  reference?: string;
+  date_paiement: string;
+  /** Identifiant d'idempotence : un rejeu ne cree jamais un second paiement. */
+  client_uid: string;
+  latitude?: number;
+  longitude?: number;
+}
+
+export interface DossierRecouvrement {
+  id: number;
+  reference: string;
+  statut: string;
+  classe: string;
+  joursRetard: number;
+  nbEcheancesImpayees: number;
+  montantImpaye: string | number;
+  penalites: string | number;
+  montantRecouvre: string | number;
+  capitalRestantDu: string | number;
+  niveauRequis: number;
+  niveauAtteint: number;
+  latitude: string | number | null;
+  longitude: string | number | null;
+  prochaineActionAt: string | null;
+  client: { id: number; nom: string; prenom: string | null; telephone: string };
+  demande: { id: number; reference: string; produit?: { nom: string } };
+  agence: { id: number; nom: string };
+  agent: { id: number; prenom: string; nom: string } | null;
+  echeances_impayees?: { id: number; numero: number; dateEcheance: string; montantTotal: string | number; montantPaye: string | number; penalite: string | number }[];
+  promesses?: { id: number; montant: string | number; datePromise: string; statut: string; montantRecu: string | number | null }[];
+}
+
+export interface EntreeHistorique {
+  date: string;
+  type: string;
+  libelle: string;
+  montant?: number;
+  acteur?: { id: number; prenom: string; nom: string } | null;
+}
 
 export interface CorpsCloture {
   resultat: 'realisee' | 'manquee';

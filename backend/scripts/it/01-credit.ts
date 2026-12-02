@@ -1,6 +1,8 @@
 import prisma from '../../src/lib/prisma';
 import { api, arreter, attendre, demarrer, titre, utilisateur, verifier } from './helpers';
 import { detecterImpayes } from '../../src/modules/recouvrement/recouvrement.service';
+import { marquerRetards } from '../../src/modules/credit/credit.service';
+import { arrondi } from '../../src/lib/finance/grilleAnalyse';
 import { verifierEquilibre } from '../../src/lib/compta';
 
 (async () => {
@@ -180,6 +182,34 @@ import { verifierEquilibre } from '../../src/lib/compta';
   verifier(rb.statut === 201, 'remboursement de tous les impayés enregistré', rb.corps);
   const dosApres = await prisma.dossierRecouvrement.findUniqueOrThrow({ where: { id: dos.id } });
   verifier(dosApres.statut === 'regularise', 'dossier de recouvrement clos automatiquement (régularisé)', dosApres.statut);
+
+  titre('Remboursement : idempotence et paiement partiel');
+  const restantes = await prisma.echeance.findMany({ where: { demandeId: did, statut: { not: 'payee' } }, orderBy: { numero: 'asc' } });
+  const e4 = restantes[0];
+  const uidRb = '7b1c3d2e-1111-4222-8333-444455556666';
+  const rb1 = await api(r09.token, 'POST', `/credits/${did}/remboursements`, { montant: 1000, mode: 'especes', client_uid: uidRb });
+  const rb2 = await api(r09.token, 'POST', `/credits/${did}/remboursements`, { montant: 1000, mode: 'especes', client_uid: uidRb });
+  verifier(rb1.statut === 201 && rb2.statut === 201 && rb2.corps.data.remboursement_id === rb1.corps.data.remboursement_id && rb2.corps.data.deja_enregistre === true, 'même client_uid renvoyé deux fois : un seul remboursement', { rb1: rb1.corps?.data, rb2: rb2.corps?.data });
+  verifier((await prisma.remboursement.count({ where: { clientUid: uidRb } })) === 1, 'une seule ligne en base pour ce client_uid');
+  const e4Apres = await prisma.echeance.findUniqueOrThrow({ where: { id: e4.id } });
+  verifier(e4Apres.statut === 'partiellement_payee' && Number(e4Apres.montantPaye) >= 1000 && Number(e4Apres.montantPaye) < Number(e4Apres.montantTotal), 'échéance partiellement payée (1 000 imputés)', e4Apres);
+  await prisma.echeance.update({ where: { id: e4.id }, data: { dateEcheance: new Date(Date.now() - 3 * 86400000) } });
+  await marquerRetards(did);
+  verifier((await prisma.echeance.findUniqueOrThrow({ where: { id: e4.id } })).statut === 'partiellement_payee', "échue, l'échéance partiellement payée garde son statut (le paiement partiel n'est pas effacé)");
+  const det2 = await detecterImpayes();
+  const dos2 = await prisma.dossierRecouvrement.findFirstOrThrow({ where: { demandeId: did, statut: { notIn: ['regularise', 'irrecouvrable'] } } });
+  verifier(det2.ouverts === 1 && dos2.nbEcheancesImpayees === 1, "le recouvrement détecte l'échéance partiellement payée échue", { det2, dos2 });
+
+  titre('Crédit soldé : le dossier de recouvrement se clôt');
+  const encore = await prisma.echeance.findMany({ where: { demandeId: did, statut: { not: 'payee' } } });
+  // Même arrondi que le service, échéance par échéance : le solde dû exact est accepté, un centime de plus est refusé.
+  const resteTotal = arrondi(encore.reduce((s, e) => s + arrondi(Number(e.montantTotal) + Number(e.penalite) - Number(e.montantPaye)), 0));
+  // Le reste dû dépasse l'échu : le surplus doit être explicitement imputé en avance (Lot 3).
+  const rbFin = await api(r09.token, 'POST', `/credits/${did}/remboursements`, { montant: resteTotal, mode: 'especes', imputer_surplus_en_avance: true });
+  verifier(rbFin.statut === 201 && rbFin.corps.data.cloture === true, 'tout le reste dû remboursé : crédit clôturé', rbFin.corps);
+  verifier((await prisma.demandeCredit.findUniqueOrThrow({ where: { id: did } })).statut === 'cloturee', 'statut du crédit : cloturee');
+  const dos2Apres = await prisma.dossierRecouvrement.findUniqueOrThrow({ where: { id: dos2.id } });
+  verifier(dos2Apres.statut === 'regularise' && dos2Apres.motifCloture?.includes('soldé'), 'le dossier ouvert est régularisé quand le crédit passe cloturee', dos2Apres);
   const ecrR = await prisma.ecritureComptable.findFirstOrThrow({ where: { evenement: 'credit.remboursement', entiteId: rb.corps.data.remboursement_id }, include: { lignes: { include: { compte: true } } } });
   const parCompte = Object.fromEntries(ecrR.lignes.map((l) => [l.compte.numero, Number(l.montant)]));
   verifier(verifierEquilibre(ecrR.lignes.map((l) => ({ compte: l.compte.numero, sens: l.sens, montant: Number(l.montant) }))).equilibre && parCompte['3111'] > 0 && parCompte['7111'] > 0, 'écriture de remboursement ventilée capital / intérêts / pénalités', parCompte);
@@ -220,6 +250,17 @@ import { verifierEquilibre } from '../../src/lib/compta';
   const ecrRT = await prisma.ecritureComptable.findFirstOrThrow({ where: { evenement: 'credit.remboursement', entiteId: rbT.corps.data.remboursement_id }, include: { lignes: { include: { compte: true } } } });
   const cmpR = Object.fromEntries(ecrRT.lignes.map((l) => [l.compte.numero, Number(l.montant)]));
   verifier(verifierEquilibre(ecrRT.lignes.map((l) => ({ compte: l.compte.numero, sens: l.sens, montant: Number(l.montant) }))).equilibre && Math.abs(cmpR['4431'] - Number(ecT[0].tva)) < 0.011 && cmpR['3111'] === Number(ecT[0].capital), 'remboursement : TVA sur intérêts ventilée au compte 4431', cmpR);
+
+  titre("L'avis automatique n'écrase pas une promesse en cours");
+  await prisma.echeance.update({ where: { id: ecT[1].id }, data: { dateEcheance: new Date(Date.now() - 2 * 86400000) } });
+  await detecterImpayes();
+  const dosP = await prisma.dossierRecouvrement.findFirstOrThrow({ where: { demandeId: did2, statut: { notIn: ['regularise', 'irrecouvrable'] } } });
+  const promP = await api(r11.token, 'POST', `/recouvrement/${dosP.id}/promesses`, { montant: 50000, date_promise: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10) });
+  verifier(promP.statut === 201 && (await prisma.dossierRecouvrement.findUniqueOrThrow({ where: { id: dosP.id } })).statut === 'promesse', 'dossier en statut promesse');
+  await prisma.echeance.update({ where: { id: ecT[1].id }, data: { dateEcheance: new Date(Date.now() - 100 * 86400000) } });
+  await detecterImpayes();
+  const dosP2 = await prisma.dossierRecouvrement.findUniqueOrThrow({ where: { id: dosP.id } });
+  verifier(dosP2.niveauAtteint > dosP.niveauAtteint && dosP2.statut === 'promesse', `niveau de relance monté (${dosP.niveauAtteint} → ${dosP2.niveauAtteint}) sans écraser le statut promesse`, dosP2);
 
   await arreter();
 })().catch(async (e) => { console.error(e); await prisma.$disconnect(); process.exit(1); });

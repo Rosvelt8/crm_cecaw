@@ -10,6 +10,8 @@ export interface AgentCreatePayload {
   utilisateur_id: number;
   matricule: string;
   secteur?: string;
+  type?: 'commercial' | 'collecteur' | 'recouvrement' | 'mixte' | 'credit';
+  code_core_banking?: string | null;
 }
 
 export type AgentUpdatePayload = Partial<Omit<AgentCreatePayload, 'utilisateur_id'>>;
@@ -22,6 +24,21 @@ export const agentService = {
 
   /** Toutes les pages agrégées — le backend plafonne `per_page` à 100. */
   getAllAgents: async (params: FilterParams = {}) => fetchAllPages(agentService.getAgents, params),
+
+  /**
+   * Agents géolocalisés dans le périmètre de l'utilisateur (snake_case, `en_ligne` calculé par le
+   * serveur) ; `meta.seuil_actif_min` est le seuil unique « agent actif ».
+   */
+  getTerrainAgents: async (agenceId?: number | string) => {
+    const { data: body } = await apiClient.get('/agents/terrain', { params: agenceId ? { agence_id: agenceId } : {} });
+    return {
+      data: (body.data ?? []) as {
+        id: number; matricule: string; secteur: string | null; latitude: string | number | null; longitude: string | number | null;
+        derniere_position_at: string | null; en_ligne: boolean; minutes_depuis_position: number | null; initiales: string; nom: string; equipe: string | null; agence_id: number | null;
+      }[],
+      meta: (body.meta ?? {}) as { seuil_actif_min?: number },
+    };
+  },
 
   getAgent: async (id: number | string) => {
     const { data: body } = await apiClient.get(`/agents/${id}`);

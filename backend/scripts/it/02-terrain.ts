@@ -41,7 +41,12 @@ import { verifierEquilibre } from '../../src/lib/compta';
   verifier(t1b.statut === 201 && t1b.corps.data.id === t1.corps.data.id, 'rejeu du même client_uid : aucune duplication');
   const solde = await prisma.compteClient.findUniqueOrThrow({ where: { id: compteId } });
   verifier(Number(solde.solde) === 5000, 'solde crédité une seule fois (5 000)', solde.solde);
-  verifier((await api(r10b.token, 'POST', `/comptes/${compteId}/transactions`, { type: 'credit', montant: 100, agent_id: r10.agentId })).statut === 403, "un collecteur ne saisit pas au nom d'un autre (403)");
+  await attendre(400);
+  const smsDepot = await prisma.messageSms.findFirst({ where: { entiteType: 'transaction', entiteId: t1.corps.data.id } });
+  verifier(smsDepot !== null && smsDepot.message.includes('5000') && smsDepot.message.includes(t1.corps.data.recuNumero), 'le client reçoit un SMS de reçu de dépôt (événement compte.depot, Lot 7)', smsDepot?.message);
+  // Le compte n'est pas dans le portefeuille du second collecteur : il lui est « introuvable » (404), et même
+  // s'il l'était, saisir au nom d'un autre agent resterait refusé (403).
+  verifier([403, 404].includes((await api(r10b.token, 'POST', `/comptes/${compteId}/transactions`, { type: 'credit', montant: 100, agent_id: r10.agentId })).statut), "un collecteur ne saisit pas au nom d'un autre (403 ou introuvable)");
   await api(r10.token, 'POST', `/comptes/${compte2}/transactions`, { type: 'credit', montant: 7000, agent_id: r10.agentId });
   verifier((await api(r10.token, 'POST', `/comptes/${compteId}/transactions`, { type: 'debit', montant: 999999, agent_id: r10.agentId })).statut === 422, 'retrait supérieur au solde refusé (422)');
   const pdf = await api(r10.token, 'GET', `/collecte/recus/${t1.corps.data.id}/pdf`);
@@ -60,6 +65,27 @@ import { verifierEquilibre } from '../../src/lib/compta';
   verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/cloturer`)).statut === 422, 'un superviseur ne clôture pas sans motif (422) : la clôture normale reste celle du collecteur');
   verifier((await api(r10.token, 'POST', `/collecte/journees/${journee.id}/cloturer`)).statut === 200, 'journée clôturée par le collecteur');
 
+  // Un dépôt arrivé après la clôture n'est jamais enregistré hors journée : il faut rouvrir, avec motif tracé.
+  const tardif = await api(r10.token, 'POST', `/comptes/${compteId}/transactions`, { type: 'credit', montant: 1000, agent_id: r10.agentId, client_uid: 'uid-tardif-0000001' });
+  verifier(tardif.statut === 422 && /clôturée/.test(tardif.corps?.message ?? ''), 'dépôt après clôture de la journée refusé (422)', tardif.corps);
+  verifier((await api(r10.token, 'POST', `/collecte/journees/${journee.id}/rouvrir`, { motif: 'Dépôt tardif' })).statut === 403, 'le collecteur ne rouvre pas sa journée clôturée (403)');
+  verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/rouvrir`, {})).statut === 422, 'réouverture par le superviseur sans motif refusée (422)');
+  verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/rouvrir`, { motif: 'Dépôt tardif du client 0' })).statut === 200, 'journée rouverte par le superviseur avec motif');
+  verifier((await prisma.acteWorkflow.count({ where: { entiteType: 'journee_collecte', entiteId: journee.id, etape: 'reouverture_par_superviseur' } })) === 1, 'la réouverture est tracée');
+  const tardif2 = await api(r10.token, 'POST', `/comptes/${compteId}/transactions`, { type: 'credit', montant: 1000, agent_id: r10.agentId, client_uid: 'uid-tardif-0000001' });
+  verifier(tardif2.statut === 201 && tardif2.corps.data.journeeId === journee.id, 'après réouverture, le dépôt est rattaché à la journée', tardif2.corps?.data);
+  verifier((await api(r10.token, 'POST', `/collecte/journees/${journee.id}/cloturer`)).statut === 200, 'journée refermée par le collecteur');
+
+  titre('Position rejouée après coupure : datée du relevé, sans faire reculer l\'agent');
+  verifier((await api(r10.token, 'PATCH', `/agents/${r10.agentId}/position`, { latitude: 4.1, longitude: 9.8 })).statut === 200, 'position courante transmise');
+  const ancienne = new Date(Date.now() - 3600_000).toISOString();
+  const rejouee = await api(r10.token, 'PATCH', `/agents/${r10.agentId}/position`, { latitude: 4.2, longitude: 9.9, releve_at: ancienne });
+  const agentApres = await prisma.agent.findUniqueOrThrow({ where: { id: r10.agentId! } });
+  verifier(rejouee.statut === 200 && Number(agentApres.latitude) === 4.1, "une position plus ancienne que la dernière connue n'écrase pas la fiche agent", { lat: agentApres.latitude });
+  const trace = await prisma.agentPosition.findFirst({ where: { agentId: r10.agentId!, latitude: 4.2 } });
+  verifier(!!trace && Math.abs(trace.releveAt.getTime() - new Date(ancienne).getTime()) < 1000, "la trace rejouée porte l'heure du relevé", trace?.releveAt);
+  verifier((await api(r10.token, 'PATCH', `/agents/${r10.agentId}/position`, { latitude: 4.3, longitude: 9.9, releve_at: 'hier' })).statut === 422, 'releve_at mal formé refusé (422)');
+
   // Secours web : un superviseur clôture à la place d'un collecteur dont le téléphone est hors service.
   const hier = new Date(Date.now() - 86_400_000); hier.setUTCHours(0, 0, 0, 0);
   const journeeB = await prisma.journeeCollecte.create({ data: { agentId: r10b.agentId, date: hier } });
@@ -74,7 +100,7 @@ import { verifierEquilibre } from '../../src/lib/compta';
   verifier((await api(r10.token, 'POST', `/collecte/journees/${journee.id}/controle`, { decision: 'controlee' })).statut === 403, 'le collecteur ne contrôle pas sa journée (403)');
   verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/controle`, { decision: 'controlee' })).statut === 200, 'journée contrôlée par le superviseur');
   verifier((await api(r12.token, 'POST', `/collecte/journees/${journee.id}/rapprochement`, { montant_verse: 20000 })).statut === 403, 'le superviseur ne rapproche pas ce qu\'il a contrôlé (403)');
-  const rap = await api(r09.token, 'POST', `/collecte/journees/${journee.id}/rapprochement`, { montant_verse: 19000 });
+  const rap = await api(r09.token, 'POST', `/collecte/journees/${journee.id}/rapprochement`, { montant_verse: 20000 });
   verifier(rap.statut === 200 && rap.corps.data.ecart === -1000, 'rapprochement par la caisse : écart de -1 000 constaté', rap.corps);
   const ecartE = await prisma.ecritureComptable.findUnique({ where: { cle: `ecart:${journee.id}` }, include: { lignes: { include: { compte: true } } } });
   verifier(!!ecartE && verifierEquilibre(ecartE.lignes.map((l) => ({ compte: l.compte.numero, sens: l.sens, montant: Number(l.montant) }))).equilibre, 'écart comptabilisé (4711 / 5711)');
@@ -184,6 +210,51 @@ import { verifierEquilibre } from '../../src/lib/compta';
   verifier(cov.statut === 200 && cov.corps.data[0].clients_couverts >= 1, 'couverture des agences', cov.corps.data?.[0]);
   const csvT = await api(r13.token, 'GET', '/sig/territoire/analyse?format=csv&agence_id=1');
   verifier(csvT.statut === 200 && csvT.type?.includes('csv'), 'export CSV du territoire');
+
+  titre('Points cartographiques unifiés (filtres, périmètre, états)');
+  const pts = await api(r13.token, 'GET', '/sig/points?types=agences,clients,agents,zones,impayes');
+  const parType = pts.corps.meta?.par_type ?? {};
+  verifier(pts.statut === 200 && pts.corps.data.type === 'FeatureCollection' && parType.clients >= 6 && parType.zones >= 2 && parType.agents >= 1, `collection unifiée : ${JSON.stringify(parType)}`, pts.corps.meta);
+  verifier(pts.corps.meta.seuil_actif_min === 60, 'le seuil « agent actif » (paramètre terrain.seuil_actif_min) est renvoyé dans meta');
+  verifier(pts.corps.data.features.every((ft: any) => ft.properties.type && ft.properties.id && ft.properties.etat && ft.properties.libelle), 'chaque point porte type, id, etat et libelle');
+  const premierClient = pts.corps.data.features.find((ft: any) => ft.properties.type === 'clients');
+  verifier(premierClient?.properties.lien === `/dashboard/marketing/clients/${premierClient?.properties.id}` && String(premierClient?.properties.etat).startsWith('kyc_'), 'un client porte le lien vers sa fiche et son état KYC', premierClient?.properties);
+  const zoneAuto = dec2.corps.data.zones[0];
+  const parZone = await api(r13.token, 'GET', `/sig/points?types=clients,impayes&zone_id=${zoneAuto.id}`);
+  const attendusZone = await prisma.client.count({ where: { zoneId: zoneAuto.id, OR: [{ latitude: { not: null } }, { latitudeActivite: { not: null } }] } });
+  verifier(parZone.statut === 200 && parZone.corps.meta.par_type.clients === attendusZone && attendusZone >= 1, `filtre zone : ${attendusZone} client(s) de « ${zoneAuto.nom} » seulement`, parZone.corps.meta);
+  const recherche = await api(r13.token, 'GET', '/sig/points?types=clients,prospects&search=Client3');
+  verifier(recherche.corps.meta.par_type.clients === 1 && recherche.corps.data.features[0].properties.libelle.includes('Client3'), 'recherche par nom sur la carte');
+  const unClient = await api(r13.token, 'GET', `/sig/points?types=clients,agents,agences&client_id=${clients[2]}`);
+  verifier(unClient.corps.meta.par_type.clients === 1 && unClient.corps.meta.par_type.agents === 0 && unClient.corps.meta.par_type.agences >= 1, 'ciblage d\'un client : lui seul, les agences en contexte, aucun agent');
+  const propres = await api(r10.token, 'GET', '/sig/points?types=clients,agents');
+  verifier(propres.statut === 200 && propres.corps.meta.niveau === 'propre' && propres.corps.data.features.filter((ft: any) => ft.properties.type === 'clients').every((ft: any) => clients.includes(ft.properties.id)) && propres.corps.meta.par_type.clients === 6, 'un collecteur ne voit que les clients de son portefeuille', propres.corps.meta);
+  verifier(propres.corps.data.features.filter((ft: any) => ft.properties.type === 'agents').every((ft: any) => ft.properties.id === r10.agentId), 'et seulement sa propre position');
+  verifier((await api(r10b.token, 'GET', '/sig/points?types=clients&agence_id=2')).statut === 403, 'agence hors périmètre refusée (403)');
+  const actifs = await api(r13.token, 'GET', '/sig/points?types=agents&actif=true');
+  const inactifs = await api(r13.token, 'GET', '/sig/points?types=agents&actif=false');
+  verifier(actifs.corps.data.features.some((ft: any) => ft.properties.id === r10.agentId && ft.properties.etat === 'en_ligne') && !inactifs.corps.data.features.some((ft: any) => ft.properties.id === r10.agentId), 'filtre actif : l\'agent qui vient d\'émettre une position est « en ligne »');
+  await prisma.agent.update({ where: { id: r10b.agentId }, data: { latitude: 4.06, longitude: 9.71, dernierePositionAt: new Date(Date.now() - 3 * 3600_000) } });
+  const horsLigne = await api(r13.token, 'GET', `/sig/points?types=agents&agent_id=${r10b.agentId}`);
+  verifier(horsLigne.corps.meta.par_type.agents === 1 && horsLigne.corps.data.features[0].properties.etat === 'hors_ligne', 'un agent sans position depuis 3 h est « hors ligne »');
+  const retards = await api(r13.token, 'GET', '/sig/points?types=impayes&retard_min=1');
+  verifier(retards.statut === 200 && retards.corps.data.features.every((ft: any) => ft.properties.jours_retard >= 1 && ft.properties.lien.startsWith('/dashboard/recouvrement/')), 'filtre retard minimal sur les impayés');
+  const evenements = await api(r13.token, 'GET', `/sig/points?types=arrivees,visites,relances,photos,localisations,garanties,marches,points_collecte&date_debut=${new Date(Date.now() - 86400000).toISOString()}`);
+  verifier(evenements.statut === 200 && evenements.corps.meta.par_type.arrivees >= 1, `couches événementielles : ${JSON.stringify(evenements.corps.meta.par_type)}`, evenements.corps);
+
+  titre('Périmètre de zone dessiné : les fiches géolocalisées sont rattachées');
+  // Un polygone autour des 6 clients de test (4.047–4.061 N, 9.695–9.712 E). La création est réservée à
+  // l'administration (R02, `organisation:CREATE`) ; le responsable d'agence (R04) peut modifier le périmètre.
+  const adminZones = await utilisateur('it.admin.zones@cecaw.cm', 'admin', ['R02']);
+  const anneau = [[9.69, 4.045], [9.715, 4.045], [9.715, 4.063], [9.69, 4.063], [9.69, 4.045]];
+  const zoneDessinee = await api(adminZones.token, 'POST', '/organisation/zones', { nom: 'Périmètre test', type: 'zone', agenceId: 1, geometrie: { type: 'Polygon', coordinates: [anneau] } });
+  verifier(zoneDessinee.statut === 201 && zoneDessinee.corps.data.fiches_rattachees >= 1, `zone créée avec périmètre : ${zoneDessinee.corps.data?.fiches_rattachees} fiche(s) rattachée(s)`, zoneDessinee.corps);
+  const dansZone = await prisma.client.count({ where: { id: { in: clients }, zoneId: zoneDessinee.corps.data.id } });
+  verifier(dansZone >= 1, `${dansZone} client(s) de test désormais dans « Périmètre test »`);
+  const ptsZone = await api(r13.token, 'GET', `/sig/points?types=clients&zone_id=${zoneDessinee.corps.data.id}`);
+  verifier(ptsZone.corps.meta.par_type.clients === dansZone, 'la carte filtrée sur cette zone renvoie exactement ces clients');
+  const retrait = await api(r04.token, 'PUT', `/organisation/zones/${zoneDessinee.corps.data.id}`, { geometrie: null });
+  verifier(retrait.statut === 200 && (await prisma.client.count({ where: { zoneId: zoneDessinee.corps.data.id } })) === 0, 'périmètre retiré : plus aucun client rattaché à cette zone', retrait.corps);
 
   titre('Conformité');
   await api(r09.token, 'POST', `/comptes/${compteId}/transactions`, { type: 'credit', montant: 6000000, motif: 'Gros dépôt', agent_id: ((await prisma.agent.findFirst({ where: { utilisateurId: r09.id } })) ?? (await prisma.agent.create({ data: { utilisateurId: r09.id, matricule: 'IT-CAISSE' } }))).id });

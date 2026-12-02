@@ -9,6 +9,7 @@ import { debloquerDemandesEnAttenteKyc } from '../credit/credit.service';
 import { emettre } from '../../lib/notifier';
 import { alerter, rechercherSurveillance } from '../../lib/conformite';
 import { calculerConcordance, piecesAConsulter } from './kyc.concordance';
+import { portee, whereKyc } from '../../lib/portee';
 
 /** Contrôles standard créés avec chaque dossier (KYC 16). */
 export const CONTROLES_STANDARD = [
@@ -21,17 +22,8 @@ export const CONTROLES_STANDARD = [
   { code: 'homonymie', libelle: "Absence de doublon ou d'homonymie dans la base clients" },
 ];
 
-const ROLES_GLOBAUX = ['R03', 'R06', 'R15'];
-
 async function perimetre(actor: JwtPayload): Promise<Prisma.DossierKycWhereInput> {
-  const roles = await rolesEffectifs(actor.sub, actor.role);
-  if (ROLES_GLOBAUX.some((r) => roles.has(r))) return {};
-  if (roles.has('R04') || roles.has('R07') || roles.has('R08')) {
-    return actor.agenceId
-      ? { OR: [{ client: { agenceId: actor.agenceId } }, { prospect: { commercial: { agenceId: actor.agenceId } } }] }
-      : { id: -1 };
-  }
-  return { creeParId: actor.sub };
+  return whereKyc(await portee(actor));
 }
 
 const inclure = {
@@ -40,6 +32,14 @@ const inclure = {
   creePar: { select: { id: true, prenom: true, nom: true } },
   validePar: { select: { id: true, prenom: true, nom: true } },
 } as const;
+
+/** Nom et coordonnées de la personne du dossier (client ou prospect), pour les notifications. */
+async function personneDuDossier(id: number): Promise<{ personne: string; telephone: string | null; email: string | null; client_id?: number }> {
+  const d = await prisma.dossierKyc.findUnique({ where: { id }, select: { client: { select: { id: true, nom: true, prenom: true, telephone: true, email: true } }, prospect: { select: { nom: true, prenom: true, telephone: true, email: true } } } });
+  const p = d?.client ?? d?.prospect;
+  if (!p) return { personne: '', telephone: null, email: null };
+  return { personne: `${p.prenom ?? ''} ${p.nom}`.trim(), telephone: p.telephone, email: p.email, ...(d?.client ? { client_id: d.client.id } : {}) };
+}
 
 async function dossierVisible(actor: JwtPayload, id: number) {
   const d = await prisma.dossierKyc.findFirst({ where: { id, ...(await perimetre(actor)) } });
@@ -381,7 +381,7 @@ export async function valider(actor: JwtPayload, id: number, niveauForce?: Nivea
     await consignerActe('kyc', id, 'kyc_validation', actor.sub, `Risque ${niveau} (${risque.score}/100)`, tx);
   });
 
-  if (full.clientId) await debloquerDemandesEnAttenteKyc(full.clientId, id);
+  if (full.clientId) await debloquerDemandesEnAttenteKyc(full.clientId, id, actor.sub);
 
   await createLog({
     utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined,
@@ -389,7 +389,7 @@ export async function valider(actor: JwtPayload, id: number, niveauForce?: Nivea
     description: `Validation du dossier ${d.reference}, risque ${niveau}`,
   });
   await archiverSansBloquer('dossier_kyc', id, actor.sub, 'Validation KYC');
-  void emettre('kyc.traite', { entiteType: 'dossier_kyc', entiteId: id, agenceId: actor.agenceId, acteurId: actor.sub, donnees: { reference: d.reference, personne: '', resultat: 'validé', creeParId: d.creeParId, lien: `/dashboard/kyc/${id}` } });
+  void emettre('kyc.traite', { entiteType: 'dossier_kyc', entiteId: id, agenceId: actor.agenceId, acteurId: actor.sub, donnees: { reference: d.reference, ...(await personneDuDossier(id)), resultat: 'validé', consigne: 'Vous pouvez désormais souscrire à nos produits.', creeParId: d.creeParId, lien: `/dashboard/kyc/${id}` } });
   return { statut: 'valide', niveau_risque: niveau, score_lcbft: risque.score, facteurs: risque.facteurs };
 }
 
@@ -405,7 +405,7 @@ export async function rejeter(actor: JwtPayload, id: number, motif: string) {
     module: 'kyc', action: 'REJECT_KYC', entiteType: 'dossier_kyc', entiteId: id, description: `Rejet du dossier ${d.reference} : ${motif}`,
   });
   await archiverSansBloquer('dossier_kyc', id, actor.sub, 'Rejet KYC');
-  void emettre('kyc.traite', { entiteType: 'dossier_kyc', entiteId: id, agenceId: actor.agenceId, acteurId: actor.sub, donnees: { reference: d.reference, personne: '', resultat: 'rejeté', creeParId: d.creeParId, lien: `/dashboard/kyc/${id}` } });
+  void emettre('kyc.traite', { entiteType: 'dossier_kyc', entiteId: id, agenceId: actor.agenceId, acteurId: actor.sub, donnees: { reference: d.reference, ...(await personneDuDossier(id)), resultat: 'rejeté', consigne: 'Rapprochez-vous de votre agence pour compléter vos pièces.', creeParId: d.creeParId, lien: `/dashboard/kyc/${id}` } });
   return { statut: 'rejete' };
 }
 

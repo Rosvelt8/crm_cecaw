@@ -7,6 +7,7 @@ import { DocumentPdf, montantPdf, datePdf, nombrePdf, montantArrondiPdf } from '
 import { createLog } from '../../lib/logger';
 import { z } from 'zod';
 import { demandeVisible, simuler } from '../credit/credit.service';
+import { LIBELLE_PERIODICITE, PERIODICITES } from '../../lib/finance/amortissement';
 
 /**
  * Documents PDF : relevé de compte (COMPTES 6), contrat de crédit et échéancier (CRÉDIT 16 et 18).
@@ -69,11 +70,10 @@ const simulationPdfSchema = z.object({
   produit_id: z.coerce.number().int().positive(),
   montant: z.coerce.number().positive(),
   duree_mois: z.coerce.number().int().positive(),
-  periodicite: z.enum(['mensuel', 'bimensuel', 'trimestriel', 'semestriel']).default('mensuel'),
+  periodicite: z.enum(PERIODICITES).default('mensuel'),
   differe_mois: z.coerce.number().int().nonnegative().optional(),
   client_id: z.coerce.number().int().positive().optional(),
 });
-const LIBELLE_PERIODICITE: Record<string, string> = { mensuel: 'Mensuelle', bimensuel: 'Bimestrielle', trimestriel: 'Trimestrielle', semestriel: 'Semestrielle' };
 const LIBELLE_MODE: Record<string, string> = { constant: 'Annuités constantes', degressif: 'Capital constant (dégressif)', in_fine: 'In fine' };
 
 router.post('/credits/simulation', can('credit:VIEW'), wrap(async (req, res) => {

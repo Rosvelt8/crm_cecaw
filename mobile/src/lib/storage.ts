@@ -17,6 +17,7 @@ const SECURE = {
 
 const PLAIN = {
   user: 'cecaw.user',
+  droits: 'cecaw.droits',
   agentProfile: 'cecaw.agent_profile',
   agentId: 'cecaw.agent_id',
   lockDelay: 'cecaw.lock_delay',
@@ -26,6 +27,7 @@ const PLAIN = {
   dernierEnvoiSource: 'cecaw.dernier_envoi_source',
   queuePositions: 'cecaw.queue.positions',
   queueTransactions: 'cecaw.queue.transactions',
+  queueTransactionsRefusees: 'cecaw.queue.transactions_refusees',
   queueTerrain: 'cecaw.queue.terrain',
   tourneesCache: 'cecaw.cache.tournees',
 } as const;

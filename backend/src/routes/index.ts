@@ -37,6 +37,8 @@ import campagnesRouter from '../modules/campagnes/campagnes.routes';
 import agendaRouter from '../modules/agenda/agenda.routes';
 import screeningRouter from '../modules/screening/screening.routes';
 import forfaitsRouter from '../modules/forfaits/forfaits.routes';
+import localisationRouter from '../modules/localisation/localisation.routes';
+import synchroRouter from '../modules/synchro/synchro.routes';
 
 const router = Router();
 
@@ -61,6 +63,7 @@ router.use('/parametrages', parametragesRouter);
 router.use('/credits', creditRouter);
 router.use('/archives', archivesRouter);
 router.use('/interactions', interactionsRouter);
+router.use('/localisations', localisationRouter);
 router.use('/calendrier', calendrierRouter);
 router.use('/campagnes', campagnesRouter);
 router.use('/agenda', agendaRouter);
@@ -72,6 +75,7 @@ router.use('/sig', sigRouter);
 router.use('/notifications', notificationsRouter);
 router.use('/communication', communicationRouter);
 router.use('/integration', integrationRouter);
+router.use('/synchro', synchroRouter);
 router.use('/comptabilite', comptabiliteRouter);
 router.use('/conformite', conformiteRouter);
 router.use('/conformite', screeningRouter);

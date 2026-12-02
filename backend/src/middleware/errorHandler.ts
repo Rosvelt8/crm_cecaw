@@ -28,10 +28,11 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
 
   const message = err instanceof Error ? err.message : 'Erreur interne du serveur';
   const status = (err as { status?: number }).status ?? 500;
+  const { code, data } = err as { code?: string; data?: unknown };
 
   if (env.isDev) console.error(err);
 
-  return res.status(status).json({ success: false, message });
+  return res.status(status).json({ success: false, message, ...(typeof code === 'string' && { code }), ...(data !== undefined && { data }) });
 }
 
 export function notFound(_req: Request, res: Response) {

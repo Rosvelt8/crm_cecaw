@@ -1,6 +1,7 @@
 import prisma from '../../lib/prisma';
 import { createLog } from '../../lib/logger';
 import { JwtPayload } from '../../middleware/auth';
+import { assertVisible, portee, whereAgences } from '../../lib/portee';
 
 const include = {
   _count: { select: { equipes: true, utilisateurs: true } },
@@ -19,9 +20,8 @@ function fmt(a: Awaited<ReturnType<typeof prisma.agence.findMany>>[0] & {
 }
 
 export async function list(actor: JwtPayload, actif?: string, search?: string) {
-  const where: Record<string, unknown> = {};
-  // Un non-admin ne voit que sa propre agence (chef d'agence, chef d'équipe, agent).
-  if (actor.role !== 'admin' && actor.agenceId) where.id = actor.agenceId;
+  // Hors portée globale, chacun ne voit que sa propre agence.
+  const where: Record<string, unknown> = { ...whereAgences(await portee(actor)) };
   if (actif !== undefined) where.actif = actif === 'true';
   if (search) where.OR = [
     { nom: { contains: search, mode: 'insensitive' } },
@@ -31,7 +31,8 @@ export async function list(actor: JwtPayload, actif?: string, search?: string) {
   return items.map(fmt);
 }
 
-export async function getOne(id: number) {
+export async function getOne(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'agence', id);
   const a = await prisma.agence.findUniqueOrThrow({
     where: { id },
     include: {

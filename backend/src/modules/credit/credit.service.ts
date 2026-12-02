@@ -13,6 +13,7 @@ import { emettre } from '../../lib/notifier';
 import { comptabiliser, ventiler } from '../../lib/compta';
 import { verifierOperation } from '../../lib/conformite';
 import { traiterDemande } from '../recouvrement/recouvrement.service';
+import { assertVisible, portee, whereDemandes } from '../../lib/portee';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constantes métier. Valeurs de départ, à faire valider par la direction du crédit.
@@ -39,17 +40,8 @@ const ETATS_EDITABLES: StatutDemandeCredit[] = ['brouillon', 'soumise', 'kyc_en_
 // Périmètre d'accès (TR-04)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const ROLES_GLOBAUX = ['R03', 'R14', 'R15'];
-const ROLES_AGENCE = ['R04', 'R06', 'R07', 'R08', 'R09', 'R11'];
-
 async function perimetre(actor: JwtPayload): Promise<Prisma.DemandeCreditWhereInput> {
-  const roles = await rolesEffectifs(actor.sub, actor.role);
-  if (ROLES_GLOBAUX.some((r) => roles.has(r))) return {};
-  if (ROLES_AGENCE.some((r) => roles.has(r))) {
-    return actor.agenceId ? { agenceId: actor.agenceId } : { id: -1 };
-  }
-  // Chargé de clientèle seul : uniquement les dossiers qu'il a montés.
-  return { monteParId: actor.sub };
+  return whereDemandes(await portee(actor));
 }
 
 /** Charge une demande si elle est dans le périmètre de l'acteur, sinon 404. */
@@ -261,11 +253,8 @@ export async function creer(actor: JwtPayload, corps: CorpsDemande) {
   const client = await prisma.client.findUnique({ where: { id: corps.client_id } });
   if (!client) throw new ErreurMetier('Client introuvable', 404);
 
-  const roles = await rolesEffectifs(actor.sub, actor.role);
-  const global = ROLES_GLOBAUX.some((r) => roles.has(r));
-  if (!global && actor.agenceId && client.agenceId !== actor.agenceId) {
-    throw new ErreurMetier("Ce client appartient à une autre agence.", 403);
-  }
+  // Un dossier ne se monte que sur un client du périmètre de l'acteur (son agence, son équipe, son portefeuille).
+  await assertVisible(actor, 'client', client.id);
   if (client.statut === 'blackliste') throw new ErreurMetier('Ce client est blacklisté : aucun crédit ne peut être monté.', 422);
 
   const produit = await prisma.produit.findUnique({ where: { id: corps.produit_id } });
@@ -399,10 +388,13 @@ export async function annuler(actor: JwtPayload, id: number, motif: string) {
  * Appelée à la validation d'un KYC : les demandes du client qui attendaient ce
  * contrôle peuvent alors passer à l'analyse.
  */
-export async function debloquerDemandesEnAttenteKyc(clientId: number, dossierKycId: number) {
-  await prisma.demandeCredit.updateMany({
-    where: { clientId, statut: 'kyc_en_cours' },
-    data: { statut: 'kyc_valide', dossierKycId },
+export async function debloquerDemandesEnAttenteKyc(clientId: number, dossierKycId: number, acteurId?: number) {
+  const bloquees = await prisma.demandeCredit.findMany({ where: { clientId, statut: 'kyc_en_cours' }, select: { id: true } });
+  if (bloquees.length === 0) return;
+  await prisma.$transaction(async (tx) => {
+    await tx.demandeCredit.updateMany({ where: { id: { in: bloquees.map((d) => d.id) } }, data: { statut: 'kyc_valide', dossierKycId } });
+    // Le passage à « KYC validé » est un franchissement d'étape : il laisse une trace comme les autres.
+    if (acteurId) for (const d of bloquees) await consignerActe('demande', d.id, 'kyc_debloque', acteurId, `Dossier KYC n°${dossierKycId}`, tx);
   });
 }
 
@@ -543,7 +535,15 @@ export async function decider(actor: JwtPayload, id: number, c: CorpsDecision) {
     description: `Décision ${c.sens} sur ${d.reference} (instance ${instance})`,
   });
   await archiverSansBloquer('demande_credit', id, actor.sub, `Décision ${c.sens}`);
-  void emettre('credit.decide', { entiteType: 'demande_credit', entiteId: id, agenceId: d.agenceId as number, acteurId: actor.sub, donnees: { reference: d.reference, client: '', decision: c.sens, monteParId: (brut as { monteParId: number }).monteParId, lien: `/dashboard/credits/${id}` } });
+  const cl = await prisma.client.findUnique({ where: { id: d.clientId }, select: { id: true, nom: true, prenom: true, telephone: true, email: true } });
+  const DECISIONS: Record<string, string> = { favorable: 'favorable', defavorable: 'défavorable', ajourne: 'ajournée' };
+  void emettre('credit.decide', {
+    entiteType: 'demande_credit', entiteId: id, agenceId: d.agenceId as number, acteurId: actor.sub,
+    donnees: {
+      reference: d.reference, client: cl ? `${cl.prenom ?? ''} ${cl.nom}`.trim() : '', client_id: cl?.id, telephone: cl?.telephone, email: cl?.email,
+      decision: c.sens, decision_libelle: DECISIONS[c.sens] ?? c.sens, monteParId: (brut as { monteParId: number }).monteParId, lien: `/dashboard/credits/${id}`,
+    },
+  });
   return { statut: c.sens === 'favorable' ? 'approuvee' : c.sens === 'defavorable' ? 'rejetee' : 'analyse_en_cours', instance };
 }
 
@@ -663,39 +663,172 @@ export async function decaisser(
   return { statut: 'decaissee', montant, frais_dossier: frais, tva_frais_dossier: tvaFrais, montant_net: net, nb_echeances: echeancier.lignes.length, premiere_echeance: echeancier.premiereEcheance };
 }
 
-/** Marque en retard les échéances échues et non soldées. Idempotent, appelé à la lecture. */
+/**
+ * Marque en retard les échéances échues jamais réglées. Idempotent, appelé à la lecture.
+ * Une échéance partiellement payée garde son statut : l'information de paiement partiel prime,
+ * le recouvrement la détecte par sa date et son reste dû.
+ */
 export async function marquerRetards(demandeId?: number) {
   const aujourdhui = new Date();
   aujourdhui.setUTCHours(0, 0, 0, 0);
   await prisma.echeance.updateMany({
     where: {
       ...(demandeId ? { demandeId } : {}),
-      statut: { in: ['a_echoir', 'partiellement_payee'] },
+      statut: 'a_echoir',
       dateEcheance: { lt: aujourdhui },
     },
     data: { statut: 'en_retard' },
   });
 }
 
-export async function enregistrerRemboursement(
-  actor: JwtPayload, id: number,
-  c: { montant: number; mode: ModeReglement; compte_id?: number; echeance_id?: number; reference?: string; date_paiement?: string },
-) {
-  const d = await demandeVisible(actor, id, { client: true });
-  if (d.statut !== 'decaissee') throw new ErreurMetier("Aucun remboursement n'est attendu sur ce dossier.", 409);
+export interface CorpsRemboursement {
+  montant: number;
+  mode: ModeReglement;
+  compte_id?: number;
+  echeance_id?: number;
+  reference?: string;
+  date_paiement?: string;
+  client_uid?: string;
+  /** `echeance` (défaut) règle l'échu puis l'échéance courante ; `avance` prépaie les échéances à venir. */
+  type?: 'echeance' | 'avance';
+  /** Pour un remboursement : le surplus au-delà de l'échéance courante devient une ligne d'avance. */
+  imputer_surplus_en_avance?: boolean;
+  latitude?: number;
+  longitude?: number;
+}
 
-  await marquerRetards(id);
-  const restantes = await prisma.echeance.findMany({
-    where: { demandeId: id, statut: { not: 'payee' } },
-    orderBy: { numero: 'asc' },
-  });
-  const du = (e: (typeof restantes)[number]) => arrondi(Number(e.montantTotal) + Number(e.penalite) - Number(e.montantPaye));
+export interface LigneImputation {
+  echeanceId: number; numero: number; dateEcheance: Date; type: 'echeance' | 'avance';
+  montant: number; capital: number; interet: number; frais: number; tva: number; penalite: number; soldee: boolean;
+}
+
+export interface PlanImputation {
+  type: 'echeance' | 'avance';
+  lignes: LigneImputation[];
+  principal: number;
+  surplus: number;
+  echu: number;
+  plafond: number;
+  totalDu: number;
+  resteDuApres: number;
+  echeancesSoldees: number[];
+}
+
+const debutJourUtc = (d = new Date()) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
+
+/**
+ * Calcule, sans rien écrire, où un paiement sera imputé.
+ *
+ * - Remboursement (`echeance`) : les échéances échues, dans l'ordre, puis l'échéance courante
+ *   (la prochaine à échoir). Au-delà, le surplus est refusé sauf demande explicite de le
+ *   placer en avance.
+ * - Avance : les échéances à venir, dans l'ordre. Refusée tant qu'un échu reste dû, sauf
+ *   `forcerAvance` (droit d'approbation du recouvrement).
+ * Une échéance soldée par avance est `payee` : elle ne produira ni retard, ni relance, ni rappel.
+ */
+export async function calculerImputation(demandeId: number, c: CorpsRemboursement, options: { forcerAvance?: boolean } = {}): Promise<PlanImputation> {
+  await marquerRetards(demandeId);
+  const restantes = await prisma.echeance.findMany({ where: { demandeId, statut: { not: 'payee' } }, orderBy: { numero: 'asc' } });
+  type L = (typeof restantes)[number];
+  const du = (e: L) => arrondi(Number(e.montantTotal) + Number(e.penalite) - Number(e.montantPaye));
   const totalDu = arrondi(restantes.reduce((s, e) => s + du(e), 0));
+  const aujourdhui = debutJourUtc();
+  const echues = restantes.filter((e) => e.dateEcheance < aujourdhui);
+  const futures = restantes.filter((e) => e.dateEcheance >= aujourdhui);
+  const echu = arrondi(echues.reduce((s, e) => s + du(e), 0));
+  const type = c.type ?? 'echeance';
+
+  if (restantes.length === 0) throw new ErreurMetier('Aucune échéance restante : le crédit est soldé.', 409);
   if (c.montant > totalDu) throw new ErreurMetier(`Le montant dépasse le solde dû (${totalDu}).`, 422);
 
-  const file = c.echeance_id
-    ? [...restantes.filter((e) => e.id === c.echeance_id), ...restantes.filter((e) => e.id !== c.echeance_id)]
-    : restantes;
+  let file: L[];
+  if (type === 'echeance') {
+    file = [...echues, ...(futures[0] ? [futures[0]] : [])];
+  } else {
+    if (echu > 0 && !options.forcerAvance) {
+      const err = new ErreurMetier(`Un échu de ${echu} reste dû : réglez-le par un remboursement avant toute avance.`, 422, { echu }) as ErreurMetier & { code: string };
+      err.code = 'ECHU_NON_SOLDE';
+      throw err;
+    }
+    file = futures;
+  }
+  if (c.echeance_id) {
+    const idx = file.findIndex((e) => e.id === c.echeance_id);
+    if (idx < 0) throw new ErreurMetier("Cette échéance n'est pas réglable par ce type d'opération.", 422);
+    file = [file[idx], ...file.filter((e) => e.id !== c.echeance_id)];
+  }
+  const plafond = arrondi(file.reduce((s, e) => s + du(e), 0));
+  const principal = Math.min(c.montant, plafond);
+  const surplus = arrondi(c.montant - principal);
+  if (surplus > 0 && type === 'echeance' && !c.imputer_surplus_en_avance) {
+    const err = new ErreurMetier(`Le montant dépasse l'échu et l'échéance courante (${plafond}) de ${surplus}. Enregistrez le surplus en avance ou réduisez le montant.`, 422, { echu: plafond, surplus }) as ErreurMetier & { code: string };
+    err.code = 'SURPLUS_ECHU';
+    throw err;
+  }
+
+  // Reste dû par échéance, consommé au fil des imputations (une échéance peut être touchée deux fois).
+  const reste = new Map<number, number>(restantes.map((e) => [e.id, du(e)]));
+  const dejaImpute = new Map<number, number>();
+  const lignes: LigneImputation[] = [];
+  const imputer = (liste: L[], montant: number, typeLigne: 'echeance' | 'avance') => {
+    let aRepartir = montant;
+    for (const e of liste) {
+      if (aRepartir <= 0) break;
+      const dispo = reste.get(e.id) ?? 0;
+      if (dispo <= 0) continue;
+      const a = Math.min(aRepartir, dispo);
+      const dejaPaye = Number(e.montantPaye) + (dejaImpute.get(e.id) ?? 0);
+      const v = ventiler({ capital: Number(e.capital), interet: Number(e.interet), frais: Number(e.frais), penalite: Number(e.penalite), tva: Number(e.tva) }, dejaPaye, a);
+      const frais = arrondi(a - v.capital - v.interets - v.tva - v.penalites);
+      lignes.push({ echeanceId: e.id, numero: e.numero, dateEcheance: e.dateEcheance, type: typeLigne, montant: a, capital: v.capital, interet: v.interets, frais, tva: v.tva, penalite: v.penalites, soldee: arrondi(dispo - a) <= 0 });
+      reste.set(e.id, arrondi(dispo - a));
+      dejaImpute.set(e.id, (dejaImpute.get(e.id) ?? 0) + a);
+      aRepartir = arrondi(aRepartir - a);
+    }
+  };
+  imputer(file, principal, type);
+  if (surplus > 0) imputer(futures, surplus, 'avance');
+
+  return {
+    type, lignes, principal, surplus, echu, plafond, totalDu, resteDuApres: arrondi(totalDu - c.montant),
+    echeancesSoldees: lignes.filter((l) => l.soldee).map((l) => l.numero),
+  };
+}
+
+/** Aperçu d'un paiement avant confirmation : même calcul, aucune écriture. */
+export async function simulerRemboursement(actor: JwtPayload, id: number, c: CorpsRemboursement) {
+  await demandeVisible(actor, id);
+  const droits = await droitsEffectifs(actor.sub, actor.role);
+  return calculerImputation(id, c, { forcerAvance: droits.has('recouvrement:APPROVE') || droits.has('credit:APPROVE') });
+}
+
+/**
+ * Impute un paiement sur un crédit et l'enregistre, sans contrôle de périmètre crédit :
+ * l'appelant (crédit ou recouvrement) a déjà vérifié que l'acteur peut agir sur ce dossier.
+ */
+export async function imputerRemboursement(actor: JwtPayload, id: number, c: CorpsRemboursement, extras: { dossierId?: number } = {}) {
+  const d = await prisma.demandeCredit.findUnique({ where: { id }, include: { client: true } });
+  if (!d) throw new ErreurMetier('Demande de crédit introuvable', 404);
+  if (c.client_uid) {
+    const deja = await prisma.remboursement.findUnique({ where: { clientUid: c.client_uid }, include: { imputations: true } });
+    if (deja) {
+      const encore = await prisma.echeance.count({ where: { demandeId: id, statut: { not: 'payee' } } });
+      return { montant: Number(deja.montant), remboursement_id: deja.id, remboursement_ids: [deja.id], type: deja.type, imputations: deja.imputations.map((i) => ({ echeance_id: i.echeanceId, montant: Number(i.montant) })), solde_restant: null, surplus: 0, cloture: encore === 0, deja_enregistre: true };
+    }
+  }
+  if (d.statut !== 'decaissee') throw new ErreurMetier("Aucun remboursement n'est attendu sur ce dossier.", 409);
+
+  const droits = await droitsEffectifs(actor.sub, actor.role);
+  const approbateur = droits.has('recouvrement:APPROVE') || droits.has('credit:APPROVE');
+  const date = c.date_paiement ? new Date(c.date_paiement) : new Date();
+  if (Number.isNaN(date.getTime())) throw new ErreurMetier('Date de paiement invalide.', 422);
+  if (date.getTime() > Date.now() + 60_000) throw new ErreurMetier('La date de paiement ne peut pas être dans le futur.', 422);
+  const antidateMax = await parametreNombre('recouvrement.antidate_max_jours').catch(() => 3);
+  if (!approbateur && Date.now() - date.getTime() > antidateMax * 86_400_000) {
+    throw new ErreurMetier(`Un paiement ne peut pas être antidaté de plus de ${antidateMax} jour(s) sans approbation.`, 422);
+  }
+
+  const plan = await calculerImputation(id, c, { forcerAvance: approbateur });
 
   let agent: { id: number } | null = null;
   if (c.mode === 'compte') {
@@ -704,12 +837,16 @@ export async function enregistrerRemboursement(
     if (!agent) throw new ErreurMetier('Un prélèvement sur compte requiert un agent rattaché à votre profil.', 422);
   }
 
-  const date = c.date_paiement ? new Date(c.date_paiement) : new Date();
-  const imputations: { echeance: number; montant: number }[] = [];
-  const ventilation = { capital: 0, interets: 0, tva: 0, penalites: 0 };
-  let remboursementId = 0;
+  const groupes: { type: 'echeance' | 'avance'; montant: number; lignes: LigneImputation[] }[] = [];
+  for (const typeLigne of [plan.type, 'avance'] as const) {
+    const lignes = plan.lignes.filter((l) => l.type === typeLigne);
+    if (lignes.length > 0 && !groupes.some((g) => g.type === typeLigne)) groupes.push({ type: typeLigne, montant: arrondi(lignes.reduce((s, l) => s + l.montant, 0)), lignes });
+  }
+  const ventilations: { id: number; type: 'echeance' | 'avance'; montant: number; capital: number; interets: number; tva: number; penalites: number }[] = [];
 
   const cloture = await prisma.$transaction(async (tx) => {
+    // Verrou sur la demande : deux encaissements simultanés (agence + terrain) ne se marchent pas dessus.
+    await tx.$queryRaw`SELECT id FROM demandes_credit WHERE id = ${id} FOR UPDATE`;
     if (c.mode === 'compte' && c.compte_id && agent) {
       const compte = await tx.compteClient.findFirst({ where: { id: c.compte_id, clientId: d.clientId, statut: 'actif' } });
       if (!compte) throw new ErreurMetier("Compte introuvable, inactif ou n'appartenant pas au client.", 422);
@@ -718,33 +855,32 @@ export async function enregistrerRemboursement(
       const apres = arrondi(avant - c.montant);
       await tx.compteClient.update({ where: { id: compte.id }, data: { solde: apres } });
       await tx.transaction.create({
-        data: { compteId: compte.id, type: 'debit', montant: c.montant, soldeAvant: avant, soldeApres: apres, motif: `Remboursement crédit ${d.reference}`, agentId: agent.id },
+        data: { compteId: compte.id, type: 'debit', montant: c.montant, soldeAvant: avant, soldeApres: apres, motif: `Remboursement crédit ${d.reference}`, agentId: agent.id, clientUid: c.client_uid ? `${c.client_uid}-cpt` : null },
       });
     }
 
-    let reste = c.montant;
-    for (const e of file) {
-      if (reste <= 0) break;
-      const a_payer = Math.min(reste, du(e));
-      const paye = arrondi(Number(e.montantPaye) + a_payer);
+    // Échéances : cumul des lignes du plan, une mise à jour par échéance.
+    const parEcheance = new Map<number, number>();
+    for (const l of plan.lignes) parEcheance.set(l.echeanceId, arrondi((parEcheance.get(l.echeanceId) ?? 0) + l.montant));
+    for (const [echeanceId, montant] of parEcheance) {
+      const e = await tx.echeance.findUniqueOrThrow({ where: { id: echeanceId } });
+      const paye = arrondi(Number(e.montantPaye) + montant);
       const solde = paye >= arrondi(Number(e.montantTotal) + Number(e.penalite));
-      await tx.echeance.update({
-        where: { id: e.id },
-        data: { montantPaye: paye, statut: solde ? 'payee' : 'partiellement_payee', datePaiement: solde ? date : null },
-      });
-      imputations.push({ echeance: e.numero, montant: a_payer });
-      const v = ventiler({ capital: Number(e.capital), interet: Number(e.interet), frais: Number(e.frais), penalite: Number(e.penalite), tva: Number(e.tva) }, Number(e.montantPaye), a_payer);
-      ventilation.capital += v.capital; ventilation.interets += v.interets; ventilation.tva += v.tva; ventilation.penalites += v.penalites;
-      reste = arrondi(reste - a_payer);
+      await tx.echeance.update({ where: { id: echeanceId }, data: { montantPaye: paye, statut: solde ? 'payee' : 'partiellement_payee', datePaiement: solde ? date : null } });
     }
 
-    const rb = await tx.remboursement.create({
-      data: {
-        demandeId: id, echeanceId: file[0]?.id ?? null, compteId: c.compte_id ?? null, montant: c.montant, mode: c.mode,
-        reference: c.reference ?? null, datePaiement: date, recuParId: actor.sub,
-      },
-    });
-    remboursementId = rb.id;
+    for (const [k, g] of groupes.entries()) {
+      const rb = await tx.remboursement.create({
+        data: {
+          demandeId: id, echeanceId: g.lignes[0]?.echeanceId ?? null, compteId: c.compte_id ?? null, montant: g.montant, mode: c.mode, type: g.type,
+          reference: c.reference ?? null, datePaiement: date, recuParId: actor.sub,
+          clientUid: c.client_uid ? (k === 0 ? c.client_uid : `${c.client_uid}-${g.type}`) : null,
+          dossierRecouvrementId: extras.dossierId ?? null, latitude: c.latitude ?? null, longitude: c.longitude ?? null,
+          imputations: { create: g.lignes.map((l) => ({ echeanceId: l.echeanceId, capital: l.capital, interet: l.interet, frais: l.frais, tva: l.tva, penalite: l.penalite, montant: l.montant })) },
+        },
+      });
+      ventilations.push({ id: rb.id, type: g.type, montant: g.montant, capital: arrondi(g.lignes.reduce((s, l) => s + l.capital, 0)), interets: arrondi(g.lignes.reduce((s, l) => s + l.interet, 0)), tva: arrondi(g.lignes.reduce((s, l) => s + l.tva, 0)), penalites: arrondi(g.lignes.reduce((s, l) => s + l.penalite, 0)) });
+    }
 
     const encore = await tx.echeance.count({ where: { demandeId: id, statut: { not: 'payee' } } });
     if (encore === 0) await tx.demandeCredit.update({ where: { id }, data: { statut: 'cloturee' } });
@@ -753,20 +889,48 @@ export async function enregistrerRemboursement(
 
   await createLog({
     utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined,
-    module: 'credit', action: 'REMBOURSEMENT', entiteType: 'demande_credit', entiteId: id,
-    description: `Remboursement de ${c.montant} sur ${d.reference}`, impact: `${c.montant}`,
+    module: 'credit', action: plan.type === 'avance' ? 'AVANCE' : 'REMBOURSEMENT', entiteType: 'demande_credit', entiteId: id,
+    description: `${plan.type === 'avance' ? 'Avance' : 'Remboursement'} de ${c.montant} sur ${d.reference}${plan.surplus > 0 ? ` (dont ${plan.surplus} en avance)` : ''}`, impact: `${c.montant}`,
   });
-  const dem2 = d as any;
-  await comptabiliser.remboursement({ id: remboursementId, demandeId: id, reference: d.reference, mode: c.mode, capital: arrondi(ventilation.capital), interets: arrondi(ventilation.interets), tva: arrondi(ventilation.tva), penalites: arrondi(ventilation.penalites), agenceId: dem2.agenceId, acteurId: actor.sub, date });
-  await verifierOperation({ montant: c.montant, type: 'remboursement', entiteType: 'remboursement', entiteId: remboursementId, agenceId: dem2.agenceId, clientId: d.clientId, libelle: `Remboursement ${d.reference}` });
-  void emettre('credit.remboursement', { entiteType: 'demande_credit', entiteId: id, agenceId: dem2.agenceId, acteurId: actor.sub, donnees: { reference: d.reference, montant: Math.round(c.montant), reste: Math.round(arrondi(totalDu - c.montant)), telephone: dem2.client.telephone } });
+  for (const v of ventilations) {
+    await comptabiliser.remboursement({ id: v.id, demandeId: id, reference: d.reference, mode: c.mode, capital: v.capital, interets: v.interets, tva: v.tva, penalites: v.penalites, agenceId: d.agenceId, acteurId: actor.sub, date });
+  }
+  await verifierOperation({ montant: c.montant, type: 'remboursement', entiteType: 'remboursement', entiteId: ventilations[0]?.id ?? 0, agenceId: d.agenceId, clientId: d.clientId, libelle: `Remboursement ${d.reference}` });
+  void emettre('credit.remboursement', { entiteType: 'demande_credit', entiteId: id, agenceId: d.agenceId, acteurId: actor.sub, donnees: { reference: d.reference, montant: Math.round(c.montant), reste: Math.round(plan.resteDuApres), telephone: d.client.telephone } });
   // Reflète aussitôt la régularisation (ou l'allégement) sur le dossier de recouvrement éventuel.
   await traiterDemande(id).catch(() => undefined);
   if (cloture) {
     await consignerActe('demande', id, 'cloture', actor.sub);
     await archiverSansBloquer('demande_credit', id, actor.sub, 'Clôture : crédit soldé');
   }
-  return { montant: c.montant, remboursement_id: remboursementId, imputations, solde_restant: arrondi(totalDu - c.montant), cloture };
+  return {
+    montant: c.montant, remboursement_id: ventilations[0]?.id ?? 0, remboursement_ids: ventilations.map((v) => v.id), type: plan.type,
+    imputations: plan.lignes.map((l) => ({ echeance: l.numero, echeance_id: l.echeanceId, type: l.type, montant: l.montant, soldee: l.soldee })),
+    echeances_soldees: plan.echeancesSoldees, surplus: plan.surplus, solde_restant: plan.resteDuApres, cloture,
+  };
+}
+
+/**
+ * Rattrapage : les remboursements antérieurs à la table des imputations reçoivent une ligne
+ * reconstituée (l'échéance de départ connue, le montant total), marquée comme approximation.
+ */
+export async function rattraperImputations(): Promise<number> {
+  let crees = 0;
+  let curseur = 0;
+  for (;;) {
+    const lot = await prisma.remboursement.findMany({ where: { id: { gt: curseur }, imputations: { none: {} }, echeanceId: { not: null } }, orderBy: { id: 'asc' }, take: 500, select: { id: true, echeanceId: true, montant: true } });
+    if (lot.length === 0) break;
+    await prisma.imputationRemboursement.createMany({ data: lot.map((r) => ({ remboursementId: r.id, echeanceId: r.echeanceId!, montant: r.montant, reconstituee: true })) });
+    crees += lot.length;
+    curseur = lot[lot.length - 1].id;
+  }
+  return crees;
+}
+
+/** Remboursement enregistré depuis le crédit : périmètre crédit vérifié, puis imputation. */
+export async function enregistrerRemboursement(actor: JwtPayload, id: number, c: CorpsRemboursement) {
+  await demandeVisible(actor, id);
+  return imputerRemboursement(actor, id, c);
 }
 
 export async function listerEcheances(actor: JwtPayload, id: number) {
@@ -790,6 +954,8 @@ export async function creerAvenant(
   const d = await demandeVisible(actor, id, { parametrage: true, contrat: true });
   const dem = d as any;
   if (d.statut !== 'decaissee') throw new ErreurMetier('Seul un crédit en cours de remboursement peut faire l\'objet d\'un avenant.', 409);
+  // Le monteur et le décideur du dossier n'approuvent pas ses avenants (règles SEP-CREDIT-*-AVENANT).
+  await verifierSeparation('demande', id, 'avenant', actor.sub);
 
   await marquerRetards(id);
   const echeances = await prisma.echeance.findMany({ where: { demandeId: id }, orderBy: { numero: 'asc' } });
@@ -833,6 +999,7 @@ export async function creerAvenant(
       })),
     });
     await tx.demandeCredit.update({ where: { id }, data: { tauxApplique: taux } });
+    await consignerActe('demande', id, 'avenant', actor.sub, c.motif, tx);
     await consignerActe('demande', id, `avenant_${c.type}`, actor.sub, c.motif, tx);
   });
 

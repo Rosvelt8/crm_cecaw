@@ -18,9 +18,25 @@ import {
 const TTL_MS = 30_000;
 const cache = new Map<number, { droits: Set<string>; jusqua: number }>();
 
+export interface ProfilUtilisateur { actif: boolean; role: RoleUtilisateur; agenceId: number | null; equipeId: number | null }
+const profils = new Map<number, { profil: ProfilUtilisateur | null; jusqua: number }>();
+
 export function viderCacheDroits(utilisateurId?: number) {
-  if (utilisateurId === undefined) cache.clear();
-  else cache.delete(utilisateurId);
+  if (utilisateurId === undefined) { cache.clear(); profils.clear(); }
+  else { cache.delete(utilisateurId); profils.delete(utilisateurId); }
+}
+
+/**
+ * État courant du compte (actif, rôle historique, agence, équipe), relu en base avec le même
+ * cache court que les droits : un compte suspendu ou changé d'agence est pris en compte à la
+ * requête suivante, sans attendre l'expiration du jeton.
+ */
+export async function profilUtilisateur(utilisateurId: number): Promise<ProfilUtilisateur | null> {
+  const enCache = profils.get(utilisateurId);
+  if (enCache && enCache.jusqua > Date.now()) return enCache.profil;
+  const u = await prisma.utilisateur.findUnique({ where: { id: utilisateurId }, select: { actif: true, role: true, agenceId: true, equipeId: true } });
+  profils.set(utilisateurId, { profil: u, jusqua: Date.now() + TTL_MS });
+  return u;
 }
 
 async function droitsDesRoles(codes: string[]): Promise<string[]> {
@@ -83,12 +99,14 @@ export async function rolesEffectifs(utilisateurId: number, roleHistorique: Role
   return new Set(repli === '*' ? ROLES_REFERENTIEL.map((r) => r.code) : repli);
 }
 
-/** Erreur métier portant un statut HTTP, comprise par `errorHandler`. */
+/** Erreur métier portant un statut HTTP et, au besoin, des données pour le client (ex. candidats doublons). */
 export class ErreurMetier extends Error {
   status: number;
-  constructor(message: string, status = 409) {
+  data?: unknown;
+  constructor(message: string, status = 409, data?: unknown) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -192,11 +210,12 @@ export async function synchroniserReferentiel() {
     }
   }
 
+  // Le libellé, les étapes et le message suivent le code ; `actif` reste à la main de l'administrateur.
   for (const regle of REGLES_SEPARATION) {
     await prisma.regleSeparation.upsert({
       where: { code: regle.code },
       create: regle,
-      update: {},
+      update: { libelle: regle.libelle, etapeA: regle.etapeA, etapeB: regle.etapeB, message: regle.message },
     });
   }
 

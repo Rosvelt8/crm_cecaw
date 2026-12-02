@@ -1,5 +1,7 @@
 import prisma from './prisma';
+import { REPLI_ROLE_HISTORIQUE, ROLES_REFERENTIEL } from './permissions';
 import { mettreEnFileSms, type Canal } from './sms';
+import { envoyerEmailClient } from './mailer';
 import { appelerSysteme } from './echanges';
 import { signerHmac } from './crypto';
 
@@ -13,7 +15,7 @@ import { signerHmac } from './crypto';
  */
 
 /** Canaux client implémentés (compléments stratégiques, point 17) : un de plus s'ajoute ici. */
-const CANAUX_CLIENT: readonly Canal[] = ['sms', 'whatsapp'];
+const CANAUX_CLIENT: readonly (Canal | 'email')[] = ['sms', 'whatsapp', 'email'];
 
 export interface EvenementEntree {
   entiteType?: string;
@@ -25,8 +27,10 @@ export interface EvenementEntree {
 }
 
 const ROLES_GLOBAUX = new Set(['R01', 'R02', 'R03', 'R14', 'R15']);
-/** Repli pour les comptes sans affectation de rôle : le rôle historique vaut pour les rôles suivants. */
-const REPLI_HISTORIQUE: Record<string, string[]> = { admin: ['R01', 'R02', 'R03'], manager: ['R04'], backoffice: ['R12', 'R07'], agent: ['R05', 'R10'] };
+/** Repli pour les comptes sans affectation de rôle : le même que celui des droits (lib/permissions.ts). */
+const REPLI_HISTORIQUE: Record<string, string[]> = Object.fromEntries(
+  Object.entries(REPLI_ROLE_HISTORIQUE).map(([r, codes]) => [r, codes === '*' ? ROLES_REFERENTIEL.map((x) => x.code) : codes]),
+);
 
 export function rendreGabarit(gabarit: string, donnees: Record<string, unknown>): string {
   return gabarit.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, cle: string) => {
@@ -103,9 +107,14 @@ export async function emettre(code: string, e: EvenementEntree = {}): Promise<vo
         const clientId = donnees.client_id as number | undefined;
         if (clientId) {
           const c = await prisma.client.findUnique({ where: { id: clientId }, select: { canalPrefere: true } });
-          if (c?.canalPrefere && disponibles.includes(c.canalPrefere)) cibles = [c.canalPrefere];
+          if (c?.canalPrefere && disponibles.includes(c.canalPrefere as Canal)) cibles = [c.canalPrefere as Canal];
         }
         for (const canal of cibles) {
+          if (canal === 'email') {
+            const email = donnees.email as string | undefined;
+            if (email && /\S+@\S+\.\S+/.test(email)) await envoyerEmailClient({ to: email, sujet: titre, texte: message });
+            continue;
+          }
           await mettreEnFileSms({ telephone: donnees.telephone as string | undefined, message, entiteType: e.entiteType, entiteId: e.entiteId, canal });
         }
         continue;
@@ -161,7 +170,14 @@ async function dispatcherWebhooks(evenementId: number, code: string, donnees: Re
 const DECLENCHEURS_DEFAUT = [
   { evenement: 'credit.analyse_terminee', libelle: 'Dossier prêt pour décision', destinataire: 'roles', roleCodes: ['R08', 'R04', 'R03'], canaux: ['in_app'], titre: 'Dossier en attente de décision', gabarit: 'Le dossier {{reference}} ({{client}}, {{montant}} FCFA) est prêt pour décision.' },
   { evenement: 'credit.decide', libelle: 'Décision rendue au monteur du dossier', destinataire: 'utilisateur:monteParId', canaux: ['in_app'], titre: 'Décision sur {{reference}}', gabarit: 'Le dossier {{reference}} ({{client}}) a reçu une décision : {{decision}}.' },
+  { evenement: 'credit.decide', libelle: 'SMS au client : décision sur sa demande de crédit', destinataire: 'client', canaux: ['sms'], titre: 'Décision sur votre demande de crédit', gabarit: 'CECAW : votre demande de crédit {{reference}} a reçu une décision : {{decision_libelle}}. Votre agence vous contactera pour la suite.' },
   { evenement: 'credit.decaisse', libelle: 'SMS au client au décaissement', destinataire: 'client', canaux: ['sms'], titre: 'Crédit décaissé', gabarit: 'CECAW : votre crédit {{reference}} de {{montant}} FCFA a été décaissé. Première échéance : {{premiere_echeance}} FCFA.' },
+  // Épargne et collecte (Lot 7) : le client est informé de chaque mouvement sur son compte.
+  { evenement: 'compte.ouvert', libelle: 'SMS au client à l\'ouverture d\'un compte', destinataire: 'client', canaux: ['sms'], titre: 'Compte ouvert', gabarit: 'CECAW : votre compte {{produit}} n° {{numero}} est ouvert. Bienvenue !' },
+  { evenement: 'compte.depot', libelle: 'SMS de reçu de dépôt', destinataire: 'client', canaux: ['sms'], titre: 'Dépôt reçu', gabarit: 'CECAW : dépôt de {{montant}} FCFA reçu sur votre compte {{numero}} (reçu {{recu}}). Nouveau solde : {{solde}} FCFA.' },
+  { evenement: 'compte.retrait', libelle: 'SMS de confirmation de retrait', destinataire: 'client', canaux: ['sms'], titre: 'Retrait effectué', gabarit: 'CECAW : retrait de {{montant}} FCFA sur votre compte {{numero}} (reçu {{recu}}). Nouveau solde : {{solde}} FCFA.' },
+  { evenement: 'compte.depot', libelle: 'Dépôt important à contrôler', destinataire: 'roles', roleCodes: ['R12', 'R04'], canaux: ['in_app'], titre: 'Dépôt de {{montant}} FCFA', gabarit: '{{agent}} a enregistré un dépôt de {{montant}} FCFA pour {{client}} (compte {{numero}}).' },
+  { evenement: 'kyc.traite', libelle: 'SMS au client : résultat de son dossier KYC', destinataire: 'client', canaux: ['sms'], titre: 'Dossier d\'identification', gabarit: 'CECAW : votre dossier d\'identification {{reference}} a été {{resultat}}. {{consigne}}' },
   { evenement: 'credit.remboursement', libelle: 'SMS de reçu de remboursement', destinataire: 'client', canaux: ['sms'], titre: 'Remboursement reçu', gabarit: 'CECAW : remboursement de {{montant}} FCFA reçu sur le crédit {{reference}}. Reste dû : {{reste}} FCFA.' },
   { evenement: 'credit.rappel_echeance', libelle: "SMS de rappel avant l'échéance", destinataire: 'client', canaux: ['sms'], titre: 'Échéance à venir', gabarit: 'CECAW : rappel, votre échéance de {{montant}} FCFA (crédit {{reference}}) est due le {{date}}.' },
   { evenement: 'kyc.a_valider', libelle: 'Dossier KYC à contrôler', destinataire: 'roles', roleCodes: ['R06'], canaux: ['in_app'], titre: 'Dossier KYC à contrôler', gabarit: 'Le dossier KYC {{reference}} ({{personne}}) attend un contrôle.' },

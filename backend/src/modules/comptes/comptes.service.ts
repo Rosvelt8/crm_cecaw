@@ -1,11 +1,13 @@
 import prisma from '../../lib/prisma';
 import { createLog } from '../../lib/logger';
+import { emettre } from '../../lib/notifier';
 import { JwtPayload } from '../../middleware/auth';
 import { Prisma, StatutCompte } from '@prisma/client';
 import { comptabiliser } from '../../lib/compta';
 import { droitsEffectifs } from '../../lib/rbac';
 import { verifierOperation } from '../../lib/conformite';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
+import { assertVisible, portee } from '../../lib/portee';
 
 async function generateNumero(): Promise<string> {
   const year = new Date().getFullYear();
@@ -27,7 +29,10 @@ const compteInclude = {
   },
 } as const;
 
-export async function listByClient(clientId: number) {
+const nomPersonne = (p: { prenom?: string | null; nom: string }) => `${p.prenom ?? ''} ${p.nom}`.trim();
+
+export async function listByClient(clientId: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'client', clientId);
   return prisma.compteClient.findMany({
     where: { clientId },
     include: compteInclude,
@@ -35,7 +40,8 @@ export async function listByClient(clientId: number) {
   });
 }
 
-export async function getOne(id: number) {
+export async function getOne(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'compte', id);
   const compte = await prisma.compteClient.findUniqueOrThrow({
     where: { id },
     include: {
@@ -55,9 +61,10 @@ export async function getOne(id: number) {
   return compte;
 }
 
-export async function create(clientId: number, data: { produit_id: number; solde_initial?: number; date_ouverture?: string }, _actor: JwtPayload) {
+export async function create(clientId: number, data: { produit_id: number; solde_initial?: number; date_ouverture?: string }, actor: JwtPayload) {
+  await assertVisible(actor, 'client', clientId);
   const numero = await generateNumero();
-  return prisma.compteClient.create({
+  const compte = await prisma.compteClient.create({
     data: {
       numero,
       clientId,
@@ -65,11 +72,17 @@ export async function create(clientId: number, data: { produit_id: number; solde
       solde: data.solde_initial ?? 0,
       dateOuverture: data.date_ouverture ? new Date(data.date_ouverture) : new Date(),
     },
-    include: compteInclude,
+    include: { ...compteInclude, client: { select: { id: true, nom: true, prenom: true, telephone: true, email: true, agenceId: true } } },
   });
+  void emettre('compte.ouvert', {
+    entiteType: 'compte', entiteId: compte.id, agenceId: compte.client.agenceId, acteurId: actor.sub,
+    donnees: { numero, produit: compte.produit.nom, client: nomPersonne(compte.client), client_id: compte.client.id, telephone: compte.client.telephone, email: compte.client.email, lien: `/dashboard/marketing/clients/${clientId}` },
+  });
+  return compte;
 }
 
-export async function updateStatut(id: number, statut: StatutCompte, _actor: JwtPayload) {
+export async function updateStatut(id: number, statut: StatutCompte, actor: JwtPayload) {
+  await assertVisible(actor, 'compte', id);
   return prisma.compteClient.update({ where: { id }, data: { statut }, include: compteInclude });
 }
 
@@ -77,7 +90,8 @@ export async function updateStatut(id: number, statut: StatutCompte, _actor: Jwt
  * Objectif d'épargne (compléments stratégiques, point 10) : purement déclaratif, n'affecte
  * aucun calcul financier. `null` efface l'objectif.
  */
-export async function definirObjectifEpargne(id: number, montant: number | null, date: string | null, _actor: JwtPayload) {
+export async function definirObjectifEpargne(id: number, montant: number | null, date: string | null, actor: JwtPayload) {
+  await assertVisible(actor, 'compte', id);
   return prisma.compteClient.update({
     where: { id },
     data: { objectifEpargneMontant: montant, objectifEpargneDate: date ? new Date(date) : null },
@@ -86,7 +100,8 @@ export async function definirObjectifEpargne(id: number, montant: number | null,
 }
 
 /** Régularité et progression de l'épargne (compléments stratégiques, point 10). */
-export async function analyseEpargne(id: number) {
+export async function analyseEpargne(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'compte', id);
   const compte = await prisma.compteClient.findUniqueOrThrow({ where: { id }, select: { solde: true, dateOuverture: true, objectifEpargneMontant: true, objectifEpargneDate: true } });
   const versements = await prisma.transaction.findMany({
     where: { compteId: id, type: 'credit' },
@@ -109,7 +124,8 @@ export async function analyseEpargne(id: number) {
   };
 }
 
-export async function listTransactions(compteId: number, query: Record<string, unknown>) {
+export async function listTransactions(compteId: number, query: Record<string, unknown>, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'compte', compteId);
   const { skip, take, page, perPage } = parsePagination(query);
   const where: Record<string, unknown> = { compteId };
   if (query.type) where.type = query.type;
@@ -144,6 +160,8 @@ export async function createTransaction(
   actor?: JwtPayload,
 ) {
   if (actor) {
+    // Le compte doit être dans le périmètre de l'acteur : pour un collecteur, un client de son portefeuille.
+    await assertVisible(actor, 'compte', compteId);
     // Un agent n'enregistre que ses propres opérations ; seul un profil de caisse peut saisir pour autrui.
     const ag = await prisma.agent.findUnique({ where: { id: data.agent_id }, select: { utilisateurId: true } });
     if (!ag) throw Object.assign(new Error('Agent introuvable'), { status: 404 });
@@ -174,6 +192,7 @@ export async function createTransaction(
     }
 
     // Journée de collecte : celle de l'opération si elle est encore ouverte, sinon celle du jour.
+    // Un dépôt n'est jamais enregistré sans journée : il échapperait au rapprochement de caisse.
     let journeeId: number | null = null;
     if (data.type === 'credit') {
       const jour = (d: Date) => { const x = new Date(d); x.setUTCHours(0, 0, 0, 0); return x; };
@@ -184,10 +203,11 @@ export async function createTransaction(
         journee = await tx.journeeCollecte.findUnique({ where: { agentId_date: { agentId: data.agent_id, date: aujourdhui } } })
           ?? await tx.journeeCollecte.create({ data: { agentId: data.agent_id, date: aujourdhui } });
       }
-      if (journee.statut === 'ouverte') {
-        journeeId = journee.id;
-        await tx.journeeCollecte.update({ where: { id: journee.id }, data: { totalCollecte: { increment: data.montant }, nbOperations: { increment: 1 } } });
+      if (journee.statut !== 'ouverte') {
+        throw Object.assign(new Error('La journée de collecte du jour est clôturée : demandez sa réouverture au superviseur avant de saisir ce dépôt.'), { status: 422, code: 'JOURNEE_CLOTUREE' });
       }
+      journeeId = journee.id;
+      await tx.journeeCollecte.update({ where: { id: journee.id }, data: { totalCollecte: { increment: data.montant }, nbOperations: { increment: 1 } } });
     }
 
     const cree = await tx.transaction.create({
@@ -204,8 +224,19 @@ export async function createTransaction(
     return { ...cree, recuNumero };
   });
 
-  const compte = await prisma.compteClient.findUnique({ where: { id: compteId }, select: { clientId: true, numero: true, client: { select: { agenceId: true } } } });
+  const compte = await prisma.compteClient.findUnique({ where: { id: compteId }, select: { clientId: true, numero: true, solde: true, client: { select: { agenceId: true, nom: true, prenom: true, telephone: true, email: true } } } });
   const agenceId = compte?.client.agenceId ?? null;
+  // Le client est informé du mouvement (SMS, selon les déclencheurs) ; le superviseur voit les dépôts dans ses notifications.
+  if (compte) {
+    void emettre(txn.type === 'credit' ? 'compte.depot' : 'compte.retrait', {
+      entiteType: 'transaction', entiteId: txn.id, agenceId, acteurId: actor?.sub,
+      donnees: {
+        numero: compte.numero, montant: Math.round(Number(txn.montant)), solde: Math.round(Number(compte.solde)), recu: txn.recuNumero, motif: data.motif ?? null,
+        client: nomPersonne(compte.client), client_id: compte.clientId, telephone: compte.client.telephone, email: compte.client.email,
+        agent: txn.agent?.utilisateur ? nomPersonne(txn.agent.utilisateur) : null, lien: `/dashboard/marketing/clients/${compte.clientId}`,
+      },
+    });
+  }
   await comptabiliser.transactionCompte({
     id: txn.id, type: txn.type as 'credit' | 'debit', montant: Number(txn.montant), agenceId, acteurId: actor?.sub, date: txn.createdAt,
     libelle: `${txn.type === 'credit' ? 'Dépôt' : 'Retrait'} sur compte ${compte?.numero ?? compteId}`,
@@ -222,6 +253,7 @@ export async function createTransaction(
  * devenir orphelines. Un compte a fermer se met au statut « cloture ».
  */
 export async function remove(id: number, actor: JwtPayload) {
+  await assertVisible(actor, 'compte', id);
   const compte = await prisma.compteClient.findUniqueOrThrow({
     where: { id },
     include: { _count: { select: { transactions: true } } },

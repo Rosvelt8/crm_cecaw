@@ -27,7 +27,7 @@ export function RoleGuard({ children, requireAdmin = true, permission, perm }: P
   // Les droits RBAC se chargent de façon asynchrone : tant qu'ils ne sont pas arrivés, un contrôle
   // basé dessus vaudrait toujours faux et redirigerait à tort. `isAgent` vient du profil utilisateur,
   // déjà disponible dès la connexion, donc n'a pas besoin d'attendre `loaded`.
-  const enAttente = Boolean(permission || perm) && !droitsCharges;
+  const enAttente = !droitsCharges;
   const blocked = !enAttente && (
     perm ? !can(...perm)
       : permission ? !auth[permission]

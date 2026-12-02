@@ -96,7 +96,10 @@ export interface CreateUserPayload {
   prenom: string;
   email: string;
   telephone?: string;
-  role: BackendRole;
+  /** Rôle historique, dérivé des rôles RBAC par le serveur s'il est absent. */
+  role?: BackendRole;
+  /** Rôles du référentiel (R01..R17) : au moins un à la création. */
+  roles: string[];
   agence_id: number;
   equipe_id?: number;
   fonction?: string;

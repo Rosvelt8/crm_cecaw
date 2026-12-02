@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { campagnesApi, calendrierApi } from '@/services/metierService';
 import { adminService, type MarcheRef, type SecteurRef } from '@/services/adminService';
-import { agenceService } from '@/services/agenceService';
+import { SelectAgence } from '@/components/selecteurs';
 import { msg } from '@/lib/apiHelpers';
 import { CYCLE_LABEL } from '@/lib/segmentationLabels';
 import { CANAL_CAMPAGNE, TYPE_CAMPAGNE } from '@/lib/campagneLabels';
@@ -52,7 +52,6 @@ export function CampagneForm({ initiale }: Props) {
   const [responsable, setResponsable] = useState<{ id: number; prenom: string; nom: string } | null>(initiale?.responsable ?? null);
   const [marches, setMarches] = useState<MarcheRef[]>([]);
   const [secteurs, setSecteurs] = useState<SecteurRef[]>([]);
-  const [agences, setAgences] = useState<{ id: number; nom: string }[]>([]);
   const [evenements, setEvenements] = useState<any[]>([]);
   const [estimation, setEstimation] = useState<number | null>(null);
   const [occupe, setOccupe] = useState(false);
@@ -62,7 +61,6 @@ export function CampagneForm({ initiale }: Props) {
   useEffect(() => {
     adminService.marches().then(setMarches).catch(() => {});
     adminService.secteurs().then(setSecteurs).catch(() => {});
-    agenceService.getAgences({ per_page: 100 }).then((r) => setAgences(r.data)).catch(() => {});
     const an = new Date().getFullYear();
     Promise.all([calendrierApi.lister({ annee: an }), calendrierApi.lister({ annee: an + 1 })]).then(([a, b]) => setEvenements([...a, ...b])).catch(() => {});
   }, []);
@@ -109,7 +107,7 @@ export function CampagneForm({ initiale }: Props) {
         <CardContent className="grid sm:grid-cols-4 gap-3">
           <div className="space-y-1.5 sm:col-span-2"><Label>Nom de la campagne *</Label><Input value={f.nom} onChange={(e) => set({ nom: e.target.value })} placeholder="Ex. Rentrée scolaire 2026 — crédit scolarité" /></div>
           <div className="space-y-1.5"><Label>Type</Label><select className={champ} value={f.type} onChange={(e) => set({ type: e.target.value })}>{Object.entries(TYPE_CAMPAGNE).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
-          <div className="space-y-1.5"><Label>Agence porteuse</Label><select className={champ} value={f.agence_id} onChange={(e) => set({ agence_id: e.target.value })}><option value="">Tout le réseau</option>{agences.map((a) => <option key={a.id} value={a.id}>{a.nom}</option>)}</select></div>
+          <div className="space-y-1.5"><Label>Agence porteuse</Label><SelectAgence toujours value={f.agence_id} onChange={(v) => set({ agence_id: v })} vide="Tout le réseau" /></div>
           <div className="space-y-1.5"><Label>Début *</Label><Input type="date" value={f.date_debut} onChange={(e) => set({ date_debut: e.target.value })} /></div>
           <div className="space-y-1.5"><Label>Fin</Label><Input type="date" value={f.date_fin} min={f.date_debut} onChange={(e) => set({ date_fin: e.target.value })} /></div>
           <div className="space-y-1.5 sm:col-span-2"><Label>Événement du calendrier associé</Label><select className={champ} value={f.evenement_calendrier_id} onChange={(e) => set({ evenement_calendrier_id: e.target.value })}><option value="">Aucun</option>{evenements.map((e) => <option key={e.id} value={e.id}>{e.nom} ({jourIso(e.dateDebut)})</option>)}</select></div>
@@ -143,7 +141,7 @@ export function CampagneForm({ initiale }: Props) {
               <Label>Canal d&apos;envoi</Label>
               <select className={champ} value={f.canal} onChange={(e) => set({ canal: e.target.value })} disabled={!!lancee}>
                 <option value="">Aucun (terrain, événement…)</option>
-                {Object.entries(CANAL_CAMPAGNE).map(([k, l]) => <option key={k} value={k}>{l}{k === 'email' ? ' (pas encore actif)' : ''}</option>)}
+                {Object.entries(CANAL_CAMPAGNE).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
               </select>
             </div>
             {f.canal && <div className="space-y-1.5 sm:col-span-3"><Label>Message * <span className="text-muted-foreground font-normal">({'{{prenom}}'}, {'{{nom}}'})</span></Label><Textarea rows={2} maxLength={600} value={f.message} onChange={(e) => set({ message: e.target.value })} /></div>}
@@ -158,7 +156,7 @@ export function CampagneForm({ initiale }: Props) {
             </div>
             <select className={champ} value={f.marche_id} onChange={(e) => set({ marche_id: e.target.value })}><option value="">Tous les marchés</option>{marches.map((m) => <option key={m.id} value={m.id}>{m.nom}</option>)}</select>
             <select className={champ} value={f.secteur_id} onChange={(e) => set({ secteur_id: e.target.value })}><option value="">Tous les secteurs</option>{secteurs.map((s) => <option key={s.id} value={s.id}>{s.nom}</option>)}</select>
-            <select className={champ} value={f.cible_agence_id} onChange={(e) => set({ cible_agence_id: e.target.value })}><option value="">Clients de toutes les agences</option>{agences.map((a) => <option key={a.id} value={a.id}>{a.nom}</option>)}</select>
+            <SelectAgence toujours value={f.cible_agence_id} onChange={(v) => set({ cible_agence_id: v })} vide="Clients de toutes les agences" />
             <Input type="number" min={0} max={100} placeholder="Potentiel minimal (0-100)" value={f.potentiel_min} onChange={(e) => set({ potentiel_min: e.target.value })} />
           </div>
           <p className="text-sm flex items-center gap-2"><Users className="h-4 w-4 text-brand-600" />{estimation === null ? 'Estimation indisponible' : <span><strong>{estimation}</strong> client(s) correspondent aux critères</span>}</p>

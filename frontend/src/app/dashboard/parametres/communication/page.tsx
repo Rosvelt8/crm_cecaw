@@ -70,12 +70,12 @@ function Sms() {
   if (!d) return <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin" /></div>;
   return (
     <div className="space-y-3">
-      {!d.passerelle_configuree && <p className="rounded-md border border-warning/40 bg-warning-50 p-3 text-sm text-warning-700">Aucune passerelle SMS n'est configurée (variable SMS_API_URL) : les messages restent en échec. Voir DEPLOIEMENT.md.</p>}
+      {!d.passerelle_configuree && <p className="rounded-md border border-warning/40 bg-warning-50 p-3 text-sm text-warning-700">L'envoi de SMS n'est pas encore activé : les messages aux clients ne partent pas pour le moment. Contactez l'administrateur technique pour raccorder le fournisseur SMS de CECAW.</p>}
       <Card><CardContent className="p-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-sm font-medium">Canal WhatsApp</p>
           <p className="text-xs text-muted-foreground">
-            {!d.whatsapp?.configure ? "Identifiants non renseignés côté serveur (WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID) : le canal reste indisponible." : d.whatsapp.actif ? 'Actif : les messages WhatsApp sont mis en file et envoyés.' : 'Configuré mais désactivé.'}
+            {!d.whatsapp?.configure ? "WhatsApp n'est pas encore raccordé : contactez l'administrateur technique pour l'activer." : d.whatsapp.actif ? 'Actif : les messages WhatsApp sont mis en file et envoyés.' : 'Configuré mais désactivé.'}
           </p>
         </div>
         {modif && d.whatsapp?.configure && (

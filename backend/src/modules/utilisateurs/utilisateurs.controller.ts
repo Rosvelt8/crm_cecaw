@@ -8,7 +8,9 @@ const schema = z.object({
   nom: z.string().min(1).max(100),
   prenom: z.string().min(1).max(100),
   email: z.string().email(),
-  role: z.enum(['admin', 'manager', 'backoffice', 'agent']),
+  role: z.enum(['admin', 'manager', 'backoffice', 'agent']).optional(),
+  /// Rôles du référentiel (R01..R17) : au moins un à la création.
+  roles: z.array(z.string().regex(/^R\d{2}$/)).min(1),
   fonction: z.string().optional(),
   agence_id: z.number().int().positive(),
   equipe_id: z.number().int().positive().optional(),
@@ -23,7 +25,7 @@ export const list = async (req: Request, res: Response, next: NextFunction) => {
 };
 
 export const getOne = async (req: Request, res: Response, next: NextFunction) => {
-  try { return success(res, await svc.getOne(parseInt(req.params.id, 10))); } catch (e) { return next(e); }
+  try { return success(res, await svc.getOne(parseInt(req.params.id, 10), req.user!)); } catch (e) { return next(e); }
 };
 
 export const create = async (req: Request, res: Response, next: NextFunction) => {
@@ -36,7 +38,7 @@ export const create = async (req: Request, res: Response, next: NextFunction) =>
 
 export const update = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const body = schema.partial().parse(req.body);
+    const body = schema.omit({ roles: true }).partial().parse(req.body);
     return success(res, await svc.update(parseInt(req.params.id, 10), body, req.user!));
   } catch (e) { return next(e); }
 };

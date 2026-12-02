@@ -13,6 +13,7 @@ import { comptabiliser } from '../../lib/compta';
 import { emettre } from '../../lib/notifier';
 import { alerter } from '../../lib/conformite';
 import { DocumentPdf, montantPdf, datePdf } from '../../lib/pdf';
+import { assertVisible, portee, whereJournees } from '../../lib/portee';
 
 /**
  * Collecte : journées, contrôle par le superviseur, rapprochement avec la caisse, portefeuilles
@@ -26,10 +27,7 @@ const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) =>
 const pid = (req: Request) => parseInt(req.params.id, 10);
 
 async function perimetre(actor: JwtPayload): Promise<Prisma.JourneeCollecteWhereInput> {
-  const roles = await rolesEffectifs(actor.sub, actor.role);
-  if (['R03', 'R14', 'R15'].some((r) => roles.has(r))) return {};
-  if (['R04', 'R12', 'R09'].some((r) => roles.has(r))) return actor.agenceId ? { agent: { utilisateur: { agenceId: actor.agenceId } } } : { id: -1 };
-  return { agent: { utilisateurId: actor.sub } };
+  return whereJournees(await portee(actor));
 }
 
 const inclureJournee = {
@@ -112,11 +110,21 @@ router.post('/journees/:id/controle', can('collecte:APPROVE', 'collecte:REJECT')
   return success(res, { statut: b.decision });
 }));
 
-router.post('/journees/:id/rouvrir', can('collecte:UPDATE'), wrap(async (req, res) => {
+router.post('/journees/:id/rouvrir', can('collecte:UPDATE', 'collecte:APPROVE'), wrap(async (req, res) => {
   const j = await journeeVisible(req.user!, pid(req));
-  if (j.statut !== 'rejetee') throw new ErreurMetier('Seule une journée rejetée peut être rouverte.', 409);
+  const { motif } = z.object({ motif: z.string().trim().optional() }).parse(req.body ?? {});
+  // Une journée clôturée mais pas encore contrôlée peut être rouverte par un superviseur, avec motif tracé :
+  // c'est la seule voie pour enregistrer un dépôt arrivé après la clôture.
+  if (j.statut === 'cloturee') {
+    const droits = await droitsEffectifs(req.user!.sub, req.user!.role);
+    if (!droits.has('collecte:APPROVE')) throw new ErreurMetier('Seul un superviseur de la collecte rouvre une journée clôturée.', 403);
+    if (!motif || motif.length < 5) throw new ErreurMetier('Indiquez le motif de la réouverture (dépôt tardif, erreur de clôture…).', 422);
+  } else if (j.statut !== 'rejetee') {
+    throw new ErreurMetier('Seule une journée rejetée ou clôturée non contrôlée peut être rouverte.', 409);
+  }
   await prisma.journeeCollecte.update({ where: { id: j.id }, data: { statut: 'ouverte', clotureAt: null, controleParId: null, controleAt: null } });
-  await journal(req.user!, 'REOUVERTURE_JOURNEE', j.id, `Journée de ${nomAgent(j)} rouverte pour correction`);
+  if (j.statut === 'cloturee') await consignerActe('journee_collecte', j.id, 'reouverture_par_superviseur', req.user!.sub, motif);
+  await journal(req.user!, 'REOUVERTURE_JOURNEE', j.id, `Journée de ${nomAgent(j)} rouverte${motif ? ` : ${motif}` : ' pour correction'}`);
   return success(res, { statut: 'ouverte' });
 }));
 
@@ -144,6 +152,7 @@ router.post('/journees/:id/rapprochement', can('collecte:EXECUTE'), wrap(async (
 // ── Portefeuilles de collecte ───────────────────────────────────────────────
 router.get('/portefeuilles/:agentId', can('collecte:VIEW'), wrap(async (req, res) => {
   const agentId = parseInt(req.params.agentId, 10);
+  await assertVisible(req.user!, 'agent', agentId);
   const items = await prisma.portefeuilleCollecte.findMany({ where: { agentId, actif: true }, include: { client: { select: { id: true, nom: true, prenom: true, telephone: true, quartier: true, latitude: true, longitude: true } } }, orderBy: { affecteAt: 'desc' } });
   return success(res, items);
 }));

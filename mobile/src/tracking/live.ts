@@ -53,7 +53,7 @@ async function transmettreInterne(position: Location.LocationObject) {
 
   const { latitude, longitude } = position.coords;
   try {
-    await sendPosition(agentCourant, latitude, longitude);
+    await sendPosition(agentCourant, latitude, longitude, new Date().toISOString());
     await noterEnvoi('direct');
     onPoint?.(new Date().toISOString());
     // Le reseau repond : on en profite pour rejouer ce qui attendait.

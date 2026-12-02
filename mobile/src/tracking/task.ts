@@ -32,7 +32,7 @@ async function onLocation({ data, error }: { data: unknown; error: unknown }) {
   const { latitude, longitude } = last.coords;
 
   try {
-    await sendPosition(agentId, latitude, longitude);
+    await sendPosition(agentId, latitude, longitude, new Date().toISOString());
     await noterEnvoi('fond');
     // Le réseau est revenu : on en profite pour rejouer ce qui attendait.
     await flushPositions(agentId);

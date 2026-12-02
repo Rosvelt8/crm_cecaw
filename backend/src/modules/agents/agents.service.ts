@@ -2,7 +2,11 @@ import prisma from '../../lib/prisma';
 import { createLog } from '../../lib/logger';
 import { JwtPayload } from '../../middleware/auth';
 import { parsePagination, paginationMeta } from '../../lib/pagination';
-import { getIO } from '../../lib/socket';
+import { emettreTerrain } from '../../lib/socket';
+import { assertVisible, portee, whereAgents } from '../../lib/portee';
+import { ErreurMetier, droitsEffectifs } from '../../lib/rbac';
+import { parametreNombre } from '../../lib/parametres';
+import { TypeAgent } from '@prisma/client';
 
 const utilisateurSelect = {
   id: true, prenom: true, nom: true, email: true,
@@ -10,20 +14,21 @@ const utilisateurSelect = {
   equipe: { select: { id: true, nom: true } },
 } as const;
 
-function isOnline(dernierePositionAt: Date | null) {
+/** Seuil unique « agent actif » (minutes), partagé par les listes, le SIG et le temps réel. */
+export const seuilActifMin = () => parametreNombre('terrain.seuil_actif_min');
+
+/** Un agent est en ligne si sa dernière position date de moins de `seuilMin` minutes. */
+export function enLigne(dernierePositionAt: Date | null, seuilMin: number) {
   if (!dernierePositionAt) return false;
-  return Date.now() - dernierePositionAt.getTime() < 60 * 60 * 1000;
+  return Date.now() - dernierePositionAt.getTime() < seuilMin * 60 * 1000;
 }
 
 export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   const { skip, take, page, perPage } = parsePagination(query);
-  const where: Record<string, unknown> = {};
-
-  if (actor.role !== 'admin' && actor.agenceId) {
-    where.utilisateur = { agenceId: actor.agenceId };
-  } else if (query.agence_id) {
-    where.utilisateur = { agenceId: parseInt(query.agence_id as string, 10) };
-  }
+  const [p, seuil] = await Promise.all([portee(actor), seuilActifMin()]);
+  const isOnline = (d: Date | null) => enLigne(d, seuil);
+  const where: Record<string, unknown> = { ...whereAgents(p) };
+  if (query.agence_id && p.niveau === 'global') where.utilisateur = { agenceId: parseInt(query.agence_id as string, 10) };
   if (query.search) {
     where.OR = [
       { matricule: { contains: query.search as string, mode: 'insensitive' } },
@@ -33,7 +38,7 @@ export async function list(actor: JwtPayload, query: Record<string, unknown>) {
 
   let items = await prisma.agent.findMany({
     where, skip, take,
-    orderBy: { createdAt: 'asc' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     include: { utilisateur: { select: utilisateurSelect } },
   });
 
@@ -47,7 +52,14 @@ export async function list(actor: JwtPayload, query: Record<string, unknown>) {
   };
 }
 
-export async function getOne(id: number) {
+export async function getMine(actor: JwtPayload) {
+  const a = await prisma.agent.findUnique({ where: { utilisateurId: actor.sub }, include: { utilisateur: { select: utilisateurSelect } } });
+  if (!a) throw new ErreurMetier("Aucune fiche agent n'est rattachée à votre compte.", 404);
+  return a;
+}
+
+export async function getOne(id: number, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'agent', id);
   const a = await prisma.agent.findUniqueOrThrow({
     where: { id },
     include: {
@@ -62,48 +74,63 @@ export async function getOne(id: number) {
       },
     },
   });
-  return { ...a, en_ligne: isOnline(a.dernierePositionAt) };
+  return { ...a, en_ligne: enLigne(a.dernierePositionAt, await seuilActifMin()) };
 }
 
-export async function create(data: { utilisateur_id: number; matricule: string; secteur?: string }, actor: JwtPayload) {
+export async function create(data: { utilisateur_id: number; matricule: string; secteur?: string; type?: TypeAgent; code_core_banking?: string | null }, actor: JwtPayload) {
   const a = await prisma.agent.create({
-    data: { utilisateurId: data.utilisateur_id, matricule: data.matricule, secteur: data.secteur },
+    data: { utilisateurId: data.utilisateur_id, matricule: data.matricule, secteur: data.secteur, type: data.type ?? 'commercial', codeCoreBanking: data.code_core_banking ?? null },
     include: { utilisateur: { select: utilisateurSelect } },
   });
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'collecte', action: 'CREATE_AGENT', entiteType: 'agent', entiteId: a.id, description: `Création de l'agent ${a.matricule}`, impact: '+1 agent' });
   return a;
 }
 
-export async function update(id: number, data: Partial<{ matricule: string; secteur: string }>, actor: JwtPayload) {
-  const a = await prisma.agent.update({ where: { id }, data, include: { utilisateur: { select: utilisateurSelect } } });
+export async function update(id: number, data: Partial<{ matricule: string; secteur: string; type: TypeAgent; code_core_banking: string | null }>, actor: JwtPayload) {
+  const { code_core_banking, ...reste } = data;
+  const a = await prisma.agent.update({ where: { id }, data: { ...reste, ...(code_core_banking !== undefined && { codeCoreBanking: code_core_banking }) }, include: { utilisateur: { select: utilisateurSelect } } });
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'collecte', action: 'UPDATE_AGENT', entiteType: 'agent', entiteId: id, description: `Modification de l'agent ${a.matricule}` });
   return a;
 }
 
-export async function updatePosition(id: number, latitude: number, longitude: number, actor: JwtPayload) {
-  const releveAt = new Date();
+export async function updatePosition(id: number, latitude: number, longitude: number, actor: JwtPayload, releveAtDemande?: Date) {
+  // Seul le téléphone de l'agent concerné transmet sa position ; un superviseur (audit du suivi) peut corriger.
+  const fiche = await prisma.agent.findUnique({ where: { id }, select: { utilisateurId: true, utilisateur: { select: { agenceId: true } } } });
+  if (!fiche) throw new ErreurMetier('Agent introuvable', 404);
+  if (fiche.utilisateurId !== actor.sub && !(await droitsEffectifs(actor.sub, actor.role)).has('tracking:AUDIT')) {
+    throw new ErreurMetier("Vous ne pouvez transmettre que votre propre position.", 403);
+  }
+  const maintenant = new Date();
+  // Un relevé daté dans le futur (horloge du téléphone déréglée) est ramené à l'heure de réception.
+  const releveAt = releveAtDemande && releveAtDemande.getTime() <= maintenant.getTime() + 60_000 ? releveAtDemande : maintenant;
 
   // La fiche agent ne porte que la derniere position ; l'historique separe
   // permet de reconstituer le trajet de la journee. Les deux ecritures sont
   // liees : une position affichee sans trace correspondante serait un trou.
+  // Une position rejouée après une coupure, plus ancienne que la dernière connue,
+  // n'alimente que l'historique : elle ne fait pas reculer l'agent sur la carte.
+  const actuel = await prisma.agent.findUniqueOrThrow({ where: { id }, select: { dernierePositionAt: true } });
+  const plusRecente = !actuel.dernierePositionAt || releveAt.getTime() >= actuel.dernierePositionAt.getTime();
   const [a] = await prisma.$transaction([
-    prisma.agent.update({
-      where: { id },
-      data: { latitude, longitude, dernierePositionAt: releveAt },
-    }),
+    plusRecente
+      ? prisma.agent.update({ where: { id }, data: { latitude, longitude, dernierePositionAt: releveAt } })
+      : prisma.agent.findUniqueOrThrow({ where: { id } }),
     prisma.agentPosition.create({
       data: { agentId: id, latitude, longitude, releveAt },
     }),
   ]);
 
   // Broadcast GPS update to connected terrain monitors
-  try {
-    getIO()?.to('terrain').emit('agent:position', {
-      agent_id: id, latitude, longitude,
-      derniere_position_at: a.dernierePositionAt,
-      en_ligne: true,
-    });
-  } catch { /* socket optional */ }
+  // Diffusée aux postes de l'agence de l'agent et aux postes à portée globale, jamais à tout le réseau.
+  if (plusRecente) {
+    try {
+      emettreTerrain(fiche.utilisateur.agenceId, 'agent:position', {
+        agent_id: id, latitude, longitude,
+        derniere_position_at: a.dernierePositionAt,
+        en_ligne: true,
+      });
+    } catch { /* socket optional */ }
+  }
 
   await createLog({ utilisateurId: actor.sub, utilisateurLabel: actor.email, agenceId: actor.agenceId ?? undefined, module: 'collecte', action: 'UPDATE_POSITION', entiteType: 'agent', entiteId: id, description: `Position mise à jour pour l'agent #${id}` });
   return { id: a.id, latitude: a.latitude, longitude: a.longitude, derniere_position_at: a.dernierePositionAt };
@@ -115,7 +142,8 @@ export async function updatePosition(id: number, latitude: number, longitude: nu
  * `date` est attendue au format YYYY-MM-DD et interpretee dans le fuseau du
  * serveur. Sans date, on renvoie la journee en cours.
  */
-export async function getTrajet(id: number, date?: string) {
+export async function getTrajet(id: number, date?: string, actor?: JwtPayload) {
+  if (actor) await assertVisible(actor, 'agent', id);
   const jour = date ? new Date(`${date}T00:00:00`) : new Date();
   if (Number.isNaN(jour.getTime())) {
     throw Object.assign(new Error('Date invalide'), { status: 400 });
@@ -156,7 +184,8 @@ export async function getTrajet(id: number, date?: string) {
  * avec de quoi l'identifier sur la carte. Sans `agentIds`, tous les agents
  * ayant transmis au moins un point ce jour-la sont inclus.
  */
-export async function getTrajets(date?: string, agentIds?: number[]) {
+export async function getTrajets(date?: string, agentIds?: number[], actor?: JwtPayload) {
+  const perimetre = actor ? whereAgents(await portee(actor)) : {};
   const jour = date ? new Date(`${date}T00:00:00`) : new Date();
   if (Number.isNaN(jour.getTime())) {
     throw Object.assign(new Error('Date invalide'), { status: 400 });
@@ -167,7 +196,7 @@ export async function getTrajets(date?: string, agentIds?: number[]) {
   const fin = new Date(debut);
   fin.setDate(fin.getDate() + 1);
 
-  const where: Record<string, unknown> = { releveAt: { gte: debut, lt: fin } };
+  const where: Record<string, unknown> = { releveAt: { gte: debut, lt: fin }, ...(actor ? { agent: perimetre } : {}) };
   if (agentIds && agentIds.length > 0) where.agentId = { in: agentIds };
 
   const points = await prisma.agentPosition.findMany({
@@ -235,9 +264,11 @@ function totalDistanceKm(points: { latitude: number; longitude: number }[]): num
   return total;
 }
 
-export async function getTerrainAgents(agenceId?: string) {
-  const where: Record<string, unknown> = { latitude: { not: null } };
-  if (agenceId) where.utilisateur = { agenceId: parseInt(agenceId, 10) };
+export async function getTerrainAgents(agenceId?: string, actor?: JwtPayload) {
+  const [p, seuil] = await Promise.all([actor ? portee(actor) : null, seuilActifMin()]);
+  const isOnline = (d: Date | null) => enLigne(d, seuil);
+  const where: Record<string, unknown> = { latitude: { not: null }, ...(p ? whereAgents(p) : {}) };
+  if (agenceId && (!p || p.niveau === 'global')) where.utilisateur = { agenceId: parseInt(agenceId, 10) };
 
   const agents = await prisma.agent.findMany({
     where,

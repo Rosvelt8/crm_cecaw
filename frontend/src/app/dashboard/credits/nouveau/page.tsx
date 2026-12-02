@@ -18,7 +18,7 @@ import { produitService } from '@/services/produitService';
 import { creditService } from '@/services/creditService';
 import apiClient from '@/lib/axios';
 import { formatCurrency, formatDate } from '@/lib/utils';
-import type { Periodicite, Simulation, TypeCredit } from '@/types/credit';
+import { PERIODICITES, type Periodicite, type Simulation, type TypeCredit } from '@/types/credit';
 
 interface ClientOption { id: number; nom: string; prenom: string | null; telephone: string }
 interface ProduitOption { id: number; nom: string; type?: string }
@@ -167,7 +167,7 @@ export default function NouvelleDemandePage() {
               <div className="space-y-1.5">
                 <Label>Périodicité</Label>
                 <select className="h-10 w-full rounded-lg border bg-background px-3 text-sm" value={periodicite} onChange={(e) => setPeriodicite(e.target.value as Periodicite)}>
-                  <option value="mensuel">Mensuelle</option><option value="bimensuel">Bimestrielle</option><option value="trimestriel">Trimestrielle</option><option value="semestriel">Semestrielle</option>
+                  {PERIODICITES.map((p) => <option key={p.v} value={p.v}>{p.l}</option>)}
                 </select>
               </div>
               <div className="space-y-1.5"><Label>Montant demandé</Label><Input type="number" min={0} value={montant || ''} onChange={(e) => setMontant(Number(e.target.value))} /></div>

@@ -26,7 +26,7 @@ import {
 import * as Crypto from 'expo-crypto';
 import { createTransaction, listTransactions } from '../../src/api/comptes';
 import { errorMessage } from '../../src/api/client';
-import { queueTransaction } from '../../src/lib/queue';
+import { estRefus, queueTransaction } from '../../src/lib/queue';
 import { useSession } from '../../src/store/session';
 import { formatDateTime, formatMontant } from '../../src/lib/format';
 import type { Transaction } from '../../src/types';
@@ -94,7 +94,12 @@ export default function CollecteScreen() {
       Alert.alert('Opération enregistrée', `${formatMontant(value)} sur le compte.`);
       router.back();
     } catch (e) {
-      // Hors couverture, l'opération est conservée et rejouée depuis l'onglet Tournée :
+      // Un refus du serveur (compte clos, solde insuffisant, journée clôturée) s'affiche et ne se rejoue pas.
+      if (estRefus(e)) {
+        setError(errorMessage(e));
+        return;
+      }
+      // Hors couverture, l'opération est conservée et rejouée depuis Paramètres > Synchroniser :
       // une collecte encaissée sur le terrain ne doit jamais être perdue.
       await queueTransaction({
         compteId,

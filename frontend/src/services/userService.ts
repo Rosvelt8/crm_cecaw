@@ -32,6 +32,7 @@ export const userService = {
       prenom:    payload.prenom,
       email:     payload.email,
       role:      payload.role,
+      roles:     payload.roles,
       agence_id: payload.agence_id,
       equipe_id: payload.equipe_id,
       fonction:  payload.fonction,

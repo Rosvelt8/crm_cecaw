@@ -1,0 +1,107 @@
+{
+  "_description": "Structures de données proposees pour les entites a synchroniser depuis le core banking vers le CRM CECAW. Champs alignes sur backend/prisma/schema.prisma (camelCase). Chaque entite CRM concernee recoit un champ idCoreBanking (String, unique, nullable) pour la reconciliation ; les valeurs calculees (soldes, capital restant du) doivent toujours etre lues depuis le core banking et jamais recalculees cote CRM.",
+  
+  "compteClient": {
+    "idCoreBanking": "CB-CPT-00019283",
+    "numero": "0012003310019283",
+    "clientIdCoreBanking": "CB-CLI-004521",
+    "produitCode": "EP-STANDARD",
+    "solde": 125400.00,
+    "devise": "XAF",
+    "statut": "actif",
+    "dateOuverture": "2023-04-12T00:00:00Z",
+    "dateDerniereMiseAJour": "2026-11-12T08:30:00Z"
+  },
+  "transaction": {
+    "idCoreBanking": "CB-TXN-88213741",
+    "compteIdCoreBanking": "CB-CPT-00019283",
+    "type": "credit",
+    "montant": 5000.00,
+    "soldeAvant": 120400.00,
+    "soldeApres": 125400.00,
+    "motif": "depot_collecte",
+    "dateOperation": "2026-11-12T08:29:45Z",
+    "agentCodeCoreBanking": "AG-00231",
+    "referenceExterne": "RECU-2026-331200",
+    "canal": "mobile_agent"
+  },
+  "client": {
+    "idCoreBanking": "CB-CLI-004521",
+    "numeroTiers": "TRS-004521",
+    "nom": "NGONO",
+    "prenom": "Achille",
+    "dateNaissance": "1985-02-18",
+    "pieceIdentite": {
+      "type": "CNI",
+      "numero": "123456789",
+      "dateExpiration": "2029-06-01"
+    },
+    "telephone": "+237690112233",
+    "statutKyc": "valide",
+    "statutCompte": "actif",
+    "blocage": {
+      "estBloque": false,
+      "motif": null
+    },
+    "dateMiseAJour": "2026-11-10T00:00:00Z"
+  },
+  "contratCredit": {
+    "idCoreBanking": "CB-CRD-003312",
+    "reference": "CR-2026-003312",
+    "clientIdCoreBanking": "CB-CLI-004521",
+    "compteDecaissementIdCoreBanking": "CB-CPT-00019283",
+    "montantAccorde": 500000.00,
+    "tauxInteretAnnuel": 0.18,
+    "duree": 12,
+    "periodicite": "mensuelle",
+    "fraisDossier": 10000.00,
+    "tva": 1800.00,
+    "dateDecaissement": "2026-05-01T00:00:00Z",
+    "statut": "en_cours",
+    "capitalRestantDu": 291000.00
+  },
+  "echeance": {
+    "idCoreBanking": "CB-ECH-0033120007",
+    "contratIdCoreBanking": "CB-CRD-003312",
+    "numero": 7,
+    "dateEcheance": "2026-12-01",
+    "capital": 38500.00,
+    "interet": 7200.00,
+    "frais": 0,
+    "tva": 1296.00,
+    "penalite": 0,
+    "montantTotal": 46996.00,
+    "montantPaye": 0,
+    "capitalRestantDu": 291000.00,
+    "statut": "a_echoir"
+  },
+  "remboursement": {
+    "idCoreBanking": "CB-REMB-77102",
+    "echeanceIdCoreBanking": "CB-ECH-0033120006",
+    "contratIdCoreBanking": "CB-CRD-003312",
+    "montant": 46996.00,
+    "modeReglement": "especes",
+    "dateReglement": "2026-11-01T09:15:00Z",
+    "agentCodeCoreBanking": "AG-00231",
+    "referenceRecu": "RECU-2026-331180"
+  },
+  "produit": {
+    "idCoreBanking": "CB-PROD-EP-STD",
+    "code": "EP-STANDARD",
+    "nom": "Epargne Standard",
+    "type": "epargne",
+    "tauxRemunerationEpargne": 0.03,
+    "montantMin": 1000,
+    "montantMax": 5000000,
+    "fraisDossier": 0,
+    "dateEffet": "2026-01-01T00:00:00Z",
+    "dateFin": null
+  },
+  "evenementWebhook": {
+    "evenement": "transaction.creee",
+    "horodatage": "2026-11-12T08:29:46Z",
+    "idCoreBanking": "CB-TXN-88213741",
+    "entite": "Transaction",
+    "payload": "objet transaction complet, voir cle transaction ci-dessus"
+  }
+}

@@ -8,16 +8,17 @@ import { ErreurMetier, rolesEffectifs } from '../../lib/rbac';
 import { arrondi } from '../../lib/finance/grilleAnalyse';
 import { tableauDeBord as tableauRecouvrement } from '../recouvrement/recouvrement.service';
 import { analyserTerritoire } from '../sig/sig.routes';
+import { estGlobal, portee } from '../../lib/portee';
 
 const wrap = (fn: (req: Request, res: Response) => Promise<unknown>) =>
   async (req: Request, res: Response, next: NextFunction) => { try { await fn(req, res); } catch (e) { next(e); } };
 
 async function agenceAutorisee(actor: JwtPayload, demandee?: number): Promise<number | undefined> {
-  const roles = await rolesEffectifs(actor.sub, actor.role);
-  if (['R03', 'R13', 'R14', 'R15'].some((r) => roles.has(r))) return demandee;
-  if (!actor.agenceId) throw new ErreurMetier("Aucune agence n'est associée à votre profil.", 403);
-  if (demandee && demandee !== actor.agenceId) throw new ErreurMetier('Agence hors de votre périmètre.', 403);
-  return actor.agenceId;
+  const p = await portee(actor);
+  if (estGlobal(p, 'analytique')) return demandee;
+  if (!p.agenceId) throw new ErreurMetier("Aucune agence n'est associée à votre profil.", 403);
+  if (demandee && demandee !== p.agenceId) throw new ErreurMetier('Agence hors de votre périmètre.', 403);
+  return p.agenceId;
 }
 
 const idAgence = (req: Request) => (req.query.agence_id ? parseInt(String(req.query.agence_id), 10) : undefined);

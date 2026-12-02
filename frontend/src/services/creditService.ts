@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- aperçus et historiques typés à l'usage dans les composants */
 import apiClient from '@/lib/axios';
 import type {
   DemandeCreditListe, DemandeCreditDetail, Simulation, PayloadDemande, GrilleForm, ResultatGrille, ResultatBilan,
@@ -61,8 +62,13 @@ export const creditService = {
   decaisser: async (id: number, p: { mode: ModeReglement; compte_id?: number; reference?: string; deduire_frais?: boolean }) =>
     data<{ montant: number; montant_net: number; nb_echeances: number }>(await apiClient.post(`/credits/${id}/decaissement`, p)),
   echeances: async (id: number) => data<{ echeances: Echeance[]; remboursements: { id: number; montant: string; datePaiement: string; mode: string }[] }>(await apiClient.get(`/credits/${id}/echeances`)),
-  rembourser: async (id: number, p: { montant: number; mode: ModeReglement; compte_id?: number; echeance_id?: number; reference?: string }) =>
-    data<{ solde_restant: number; cloture: boolean }>(await apiClient.post(`/credits/${id}/remboursements`, p)),
+  rembourser: async (id: number, p: { montant: number; mode: ModeReglement; type?: 'echeance' | 'avance'; imputer_surplus_en_avance?: boolean; compte_id?: number; echeance_id?: number; reference?: string; date_paiement?: string; client_uid?: string }) =>
+    data<{ solde_restant: number; cloture: boolean; surplus: number; remboursement_ids: number[] }>(await apiClient.post(`/credits/${id}/remboursements`, p)),
+  simulerRemboursement: async (id: number, p: Record<string, unknown>) => data<any>(await apiClient.post(`/credits/${id}/remboursements?simuler=true`, p)),
+  historique: async (id: number, params: Record<string, unknown> = {}) => {
+    const { data: body } = await apiClient.get(`/credits/${id}/historique`, { params });
+    return { items: (body.data ?? []) as any[], meta: (body.meta ?? {}) as { total?: number } };
+  },
   avenant: async (id: number, p: { type: 'restructuration' | 'reechelonnement' | 'refinancement'; motif: string; nouvelle_duree_mois: number; nouveau_taux?: number; nouveau_montant?: number }) =>
     data(await apiClient.post(`/credits/${id}/avenants`, p)),
 };

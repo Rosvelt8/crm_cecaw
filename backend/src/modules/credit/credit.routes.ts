@@ -34,6 +34,7 @@ router.post('/:id/contrat/signer', can('credit:EXECUTE'), ctrl.signerContrat);
 router.post('/:id/decaissement', can('credit:EXECUTE'), ctrl.decaisser);
 router.get('/:id/echeances', can('credit:VIEW'), ctrl.listerEcheances);
 router.post('/:id/remboursements', can('credit:EXECUTE'), ctrl.enregistrerRemboursement);
+router.get('/:id/historique', can('credit:VIEW'), ctrl.historique);
 router.post('/:id/avenants', can('credit:APPROVE'), ctrl.creerAvenant);
 
 export default router;

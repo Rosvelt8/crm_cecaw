@@ -6,6 +6,7 @@ import * as ctrl from './prospects.controller';
 
 const router = Router();
 router.use(authenticate);
+router.get('/stats', can('crm:VIEW'), ctrl.stats);
 router.get('/', can('crm:VIEW'), ctrl.list);
 router.get('/:id', can('crm:VIEW'), ctrl.getOne);
 router.post('/', can('crm:CREATE'), ctrl.create);
