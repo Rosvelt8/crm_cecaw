@@ -4,7 +4,25 @@ Le dépôt n'a pas d'historique de migrations Prisma. Pour une base qui contient
 utilisez `scripts/migrer-prod.sh` au lieu de relancer `prisma db push`. Réservez `db push` à une
 première initialisation sur une base neuve et vide.
 
-## Procédure
+## Démarrage automatique (recommandé)
+
+Démarrez l'application avec `scripts/demarrer-prod.sh` au lieu de `node dist/server.js`. À chaque
+démarrage, il met la base au niveau du code avec `migrer-prod.sh --oui` (même procédure sûre :
+suppressions refusées, doublons gérés, sauvegarde chiffrée, une seule transaction, vérification,
+fusions et rôles), contrôle la conformité, puis lance l'application. Si la base est déjà à jour,
+rien n'est appliqué et le démarrage prend quelques secondes. Si la base ne peut pas être mise à
+niveau, l'application **ne démarre pas** et le journal indique pourquoi : on évite ainsi les
+erreurs « The column … does not exist » écran par écran.
+
+- Image Docker de production : c'est la commande de démarrage par défaut.
+- Serveur avec pm2 : `pm2 start npm --name cecaw-backend -- run start:prod`
+  (ou modifier la commande existante : `pm2 delete cecaw-backend` puis la ligne ci-dessus).
+
+`DATABASE_URL` et `DATA_ENCRYPTION_KEY` (sauvegarde préalable) doivent être définies dans
+l'environnement du processus. `MIGRATION_AUTO=false` désactive la migration automatique ; le
+contrôle de conformité reste actif et bloque le démarrage si la base est en retard.
+
+## Procédure manuelle
 
 Exécutez ces commandes sur le serveur, depuis `backend/`. Avant de migrer, déployez le code et
 construisez l'application :
@@ -59,8 +77,8 @@ par Git.
     colonne et un exemple de lignes en cause. Traitez-le, puis relancez.
 - **Rôles du référentiel.** Les comptes qui n'ont encore aucun rôle R01-R17 en reçoivent, en
   conservant exactement les droits qu'ils tiennent aujourd'hui du repli du rôle historique (un
-  agent garde R05 + R10, collecte comprise) : personne ne perd un droit. Les comptes déjà réglés
-  ne sont jamais modifiés. L'affinage se fait ensuite dans Paramètres › Rôles.
+  agent garde R05 + R10, collecte comprise) : personne ne perd un droit. Les administrateurs sans
+  rôle restent sur leur accès complet. Les comptes déjà réglés ne sont jamais modifiés. L'affinage se fait ensuite dans Paramètres › Rôles.
 - **Rattrapages de données** (imputations des anciens remboursements, téléphones normalisés,
   localisations, zones) : faits par l'application elle-même à son redémarrage.
 

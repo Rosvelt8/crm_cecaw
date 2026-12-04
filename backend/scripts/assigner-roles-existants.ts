@@ -49,7 +49,13 @@ export async function assignerRoles(opts: { sansRoleUniquement?: boolean; conser
   for (const u of utilisateurs) {
     const parFonction = (u.fonction && PAR_FONCTION[u.fonction]) || PAR_ROLE_HISTORIQUE[u.role] || [];
     const repli = REPLI_ROLE_HISTORIQUE[u.role as keyof typeof REPLI_ROLE_HISTORIQUE];
-    const codes = opts.conserverRepli ? [...new Set([...parFonction, ...(repli === '*' ? PAR_ROLE_HISTORIQUE.admin : repli ?? [])])] : parFonction;
+    // Un administrateur sans rôle tient TOUS les droits du repli : aucun jeu de rôles ne l'égale sans
+    // en retirer. Pour ne rien lui faire perdre, il reste sur le repli complet.
+    if (opts.conserverRepli && repli === '*') {
+      console.log(`#${u.id} ${u.prenom} ${u.nom} (administrateur) : laissé sur l'accès complet du repli`);
+      continue;
+    }
+    const codes = opts.conserverRepli ? [...new Set([...parFonction, ...(repli ?? [])])] : parFonction;
     const connus = codes.filter((c) => idParCode.has(c));
     if (connus.length === 0) {
       console.warn(`Aucun rôle RBAC déterminé pour #${u.id} ${u.prenom} ${u.nom} (rôle=${u.role}, fonction=${u.fonction ?? '—'})`);
