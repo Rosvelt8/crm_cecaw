@@ -46,6 +46,32 @@ refuse également les principales opérations SQL détectées comme destructives
 générés sont conservés avec des permissions restreintes dans `migrations-prod/`, dossier ignoré
 par Git.
 
+## Ce que le script gère seul
+
+- **Doublons bloquant une nouvelle contrainte d'unicité.** Avant d'appliquer, le script cherche
+  les doublons sur chaque colonne existante qui va recevoir une contrainte d'unicité.
+  - Les doublons de conversion (`clients.prospect_id`, laissés par l'ancien bug de conversion
+    prospect → client) sont traités automatiquement : le plus ancien client garde le lien au
+    prospect, les autres en sont détachés dans la même transaction que la migration, puis fusionnés
+    dans le client gardé une fois la migration faite (comptes, KYC, pièces, crédits, interactions
+    rattachés ; le doublon devient une trace inactive).
+  - Tout autre doublon arrête la migration **avant toute modification**, avec la table, la
+    colonne et un exemple de lignes en cause. Traitez-le, puis relancez.
+- **Rôles du référentiel.** Les comptes qui n'ont encore aucun rôle R01-R17 en reçoivent, en
+  conservant exactement les droits qu'ils tiennent aujourd'hui du repli du rôle historique (un
+  agent garde R05 + R10, collecte comprise) : personne ne perd un droit. Les comptes déjà réglés
+  ne sont jamais modifiés. L'affinage se fait ensuite dans Paramètres › Rôles.
+- **Rattrapages de données** (imputations des anciens remboursements, téléphones normalisés,
+  localisations, zones) : faits par l'application elle-même à son redémarrage.
+
+Le script est **idempotent** : relancé sur une base déjà à jour, il n'applique rien et ne refait
+que la finalisation, qui n'a alors plus rien à faire. Les fichiers de chaque passage
+(`migration-*.sql`, `*.preparation.sql`, `*.doublons.json`, `*.transaction.sql`) sont conservés
+dans `migrations-prod/`. La finalisation peut être relancée seule :
+`npx ts-node --transpile-only scripts/migration/apres.ts migrations-prod/migration-<horodatage>.doublons.json`.
+
+## Après la migration
+
 Après l'application, le script vérifie que la base correspond au schéma Prisma. En cas d'échec de
 cette vérification, la transaction est déjà validée : ne redémarrez pas l'application avant
 d'avoir diagnostiqué l'écart. Consultez le [runbook de reprise](../../docs/RUNBOOK_REPRISE.md).

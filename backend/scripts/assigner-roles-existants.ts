@@ -2,8 +2,15 @@
  * Backfill ponctuel : affecte à chaque utilisateur existant le rôle RBAC précis (R01-R17)
  * correspondant à sa fonction réelle, au lieu de le laisser au repli du rôle historique
  * (admin/manager/backoffice/agent). Idempotent : remplace les affectations existantes.
+ *
+ * `--sans-role-uniquement` (utilisé par la migration de production) ne traite que les comptes qui
+ * n'ont encore aucun rôle : les habilitations déjà réglées à la main ne sont jamais modifiées.
+ * `--conserver-repli` ajoute aux rôles déduits de la fonction ceux que le compte tient aujourd'hui du
+ * repli du rôle historique (lib/permissions.ts) : personne ne perd un droit en passant au référentiel
+ * (un agent sans rôle garde R05 + R10, collecte comprise). Utilisé par la migration automatique.
  */
 import prisma from '../src/lib/prisma';
+import { REPLI_ROLE_HISTORIQUE } from '../src/lib/permissions';
 
 /**
  * Fonction telle qu'enregistrée en base → codes des rôles RBAC réels.
@@ -29,15 +36,20 @@ const PAR_ROLE_HISTORIQUE: Record<string, string[]> = {
   admin: ['R01', 'R02', 'R03'], manager: ['R04'], backoffice: ['R09'], agent: ['R05'],
 };
 
-async function main() {
+export async function assignerRoles(opts: { sansRoleUniquement?: boolean; conserverRepli?: boolean } = {}): Promise<{ affectations: number; utilisateurs: number }> {
   const roles = await prisma.role.findMany({ select: { id: true, code: true } });
   const idParCode = new Map(roles.map((r) => [r.code, r.id]));
 
-  const utilisateurs = await prisma.utilisateur.findMany({ select: { id: true, role: true, fonction: true, nom: true, prenom: true } });
+  const utilisateurs = await prisma.utilisateur.findMany({
+    where: opts.sansRoleUniquement ? { roles: { none: {} } } : undefined,
+    select: { id: true, role: true, fonction: true, nom: true, prenom: true },
+  });
 
   const parCode = new Map<string, number[]>();
   for (const u of utilisateurs) {
-    const codes = (u.fonction && PAR_FONCTION[u.fonction]) || PAR_ROLE_HISTORIQUE[u.role] || [];
+    const parFonction = (u.fonction && PAR_FONCTION[u.fonction]) || PAR_ROLE_HISTORIQUE[u.role] || [];
+    const repli = REPLI_ROLE_HISTORIQUE[u.role as keyof typeof REPLI_ROLE_HISTORIQUE];
+    const codes = opts.conserverRepli ? [...new Set([...parFonction, ...(repli === '*' ? PAR_ROLE_HISTORIQUE.admin : repli ?? [])])] : parFonction;
     const connus = codes.filter((c) => idParCode.has(c));
     if (connus.length === 0) {
       console.warn(`Aucun rôle RBAC déterminé pour #${u.id} ${u.prenom} ${u.nom} (rôle=${u.role}, fonction=${u.fonction ?? '—'})`);
@@ -57,6 +69,11 @@ async function main() {
     total += ids.length;
   }
   console.log(`Total affectations : ${total} pour ${utilisateurs.length} utilisateur(s)`);
+  return { affectations: total, utilisateurs: utilisateurs.length };
 }
 
-main().then(() => prisma.$disconnect()).catch((e) => { console.error(e); prisma.$disconnect(); process.exit(1); });
+if (require.main === module) {
+  assignerRoles({ sansRoleUniquement: process.argv.includes('--sans-role-uniquement'), conserverRepli: process.argv.includes('--conserver-repli') })
+    .then(() => prisma.$disconnect())
+    .catch((e) => { console.error(e); prisma.$disconnect(); process.exit(1); });
+}
