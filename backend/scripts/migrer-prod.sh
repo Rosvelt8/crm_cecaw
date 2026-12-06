@@ -158,5 +158,5 @@ if [ "$CODE" != 0 ]; then
   exit 3
 fi
 echo "Schéma appliqué et conforme."
-finaliser "$DOUBLONS"
+finaliser   # relit tous les migrations-prod/*.doublons.json, dont celui de ce passage
 echo "Migration terminée. Redémarrez l'application : elle complète seule les données au démarrage. Consultez docs/MISE_EN_PRODUCTION.md."

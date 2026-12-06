@@ -184,6 +184,9 @@ export async function fusionner(cibleId: number, sourceId: number, actor?: JwtPa
   const campagnesCible = new Set((await prisma.campagneCible.findMany({ where: { clientId: cibleId }, select: { campagneId: true } })).map((c) => c.campagneId));
   const scoreSource = await prisma.scoreClient.findUnique({ where: { clientId: sourceId } });
   const scoreCible = await prisma.scoreClient.findUnique({ where: { clientId: cibleId } });
+  // Appétences (une par client et produit, recalculées chaque nuit) : celles que le client gardé a déjà
+  // pour le même produit sont conservées, les doublons de la source sont supprimés au lieu d'être transférés.
+  const produitsCible = (await prisma.appetenceProduit.findMany({ where: { clientId: cibleId }, select: { produitId: true } })).map((a) => a.produitId);
 
   await prisma.$transaction([
     prisma.compteClient.updateMany({ where: { clientId: sourceId }, ...vers }),
@@ -197,6 +200,7 @@ export async function fusionner(cibleId: number, sourceId: number, actor?: JwtPa
     prisma.dossierRecouvrement.updateMany({ where: { clientId: sourceId }, ...vers }),
     prisma.visiteTournee.updateMany({ where: { clientId: sourceId }, ...vers }),
     prisma.objectifClient.updateMany({ where: { clientId: sourceId }, ...vers }),
+    prisma.appetenceProduit.deleteMany({ where: { clientId: sourceId, produitId: { in: produitsCible } } }),
     prisma.appetenceProduit.updateMany({ where: { clientId: sourceId }, ...vers }),
     prisma.localisation.updateMany({ where: { clientId: sourceId }, ...vers }),
     ...portefeuilles.map((p) => prisma.portefeuilleCollecte.upsert({ where: { agentId_clientId: { agentId: p.agentId, clientId: cibleId } }, update: {}, create: { agentId: p.agentId, clientId: cibleId } })),

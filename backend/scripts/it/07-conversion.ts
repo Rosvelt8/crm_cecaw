@@ -78,6 +78,8 @@ import { zoneDuPoint } from '../../src/lib/montants';
   titre('Fusion de doublons');
   const cpt = await api(r04.token, 'POST', `/clients/${ressemblantId}/comptes`, { produit_id: 4 });
   verifier(cpt.statut === 201, 'compte ouvert sur le doublon');
+  // Cas rencontré en production : les deux fiches ont une appétence pour le même produit (contrainte client + produit).
+  await prisma.appetenceProduit.createMany({ data: [{ clientId, produitId: 4, score: 70, detenu: false, eligible: true }, { clientId: ressemblantId, produitId: 4, score: 40, detenu: false, eligible: true }, { clientId: ressemblantId, produitId: 1, score: 55, detenu: false, eligible: true }] });
   verifier((await api(r05.token, 'POST', `/clients/${clientId}/fusionner`, { source_id: ressemblantId })).statut === 403, 'un commercial ne fusionne pas (droit crm:APPROVE absent)');
   const fusion = await api(r04.token, 'POST', `/clients/${clientId}/fusionner`, { source_id: ressemblantId });
   verifier(fusion.statut === 200, 'fusion par le responsable d\'agence', fusion.corps);
@@ -85,6 +87,8 @@ import { zoneDuPoint } from '../../src/lib/montants';
   verifier(compteApres.clientId === clientId, 'le compte du doublon est re-pointé vers le client gardé');
   const trace = await prisma.client.findUniqueOrThrow({ where: { id: ressemblantId } });
   verifier(trace.fusionneDansId === clientId && trace.statut === 'inactif', 'le doublon devient une trace inactive qui désigne le client gardé', trace);
+  const appetences = await prisma.appetenceProduit.findMany({ where: { clientId: { in: [clientId, ressemblantId] } }, orderBy: { produitId: 'asc' } });
+  verifier(appetences.length === 2 && appetences.every((a) => a.clientId === clientId) && appetences.find((a) => a.produitId === 4)?.score === 70, 'appétences : celle du client gardé conservée pour le produit commun, l\'autre transférée, aucun conflit', appetences);
   verifier((await api(r04.token, 'GET', '/clients/doublons/rapport')).statut === 200, 'rapport des doublons accessible');
 
   titre('Tri des listes stable');
