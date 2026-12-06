@@ -4,6 +4,14 @@ Le dépôt n'a pas d'historique de migrations Prisma. Pour une base qui contient
 utilisez `scripts/migrer-prod.sh` au lieu de relancer `prisma db push`. Réservez `db push` à une
 première initialisation sur une base neuve et vide.
 
+## Déploiement en une commande
+
+Depuis la racine du dépôt sur le serveur : `bash deployer.sh`. Il récupère le code (`git pull
+--ff-only`), installe et construit le backend et le frontend, arrête le backend, met la base à
+niveau (`migrer-prod.sh --oui`), redémarre les deux applications pm2 et vérifie que l'API répond.
+Tout échec arrête le déploiement ; si la mise à niveau de la base échoue, le backend reste arrêté.
+`bash deployer.sh --sans-pull` saute la récupération du code.
+
 ## Démarrage automatique (recommandé)
 
 Démarrez l'application avec `scripts/demarrer-prod.sh` au lieu de `node dist/server.js`. À chaque
