@@ -22,6 +22,8 @@
 #             --sans-sauvegarde (déconseillé; incompatible avec --oui)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Variables de backend/.env (pm2 ne les transmet pas aux scripts).
+. scripts/charger-env.sh
 
 : "${DATABASE_URL:?Renseigner DATABASE_URL (base de production)}"
 OUI=0; SANS_SAUVEGARDE=0; APERCU=0

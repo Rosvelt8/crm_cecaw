@@ -15,6 +15,8 @@
 # l'étape 2 reste actif).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Variables de backend/.env (pm2 ne les transmet pas aux scripts).
+. scripts/charger-env.sh
 
 : "${DATABASE_URL:?DATABASE_URL est requise}"
 
